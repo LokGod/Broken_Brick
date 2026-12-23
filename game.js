@@ -1,10 +1,11 @@
 (() => {
   'use strict';
 
-  const TOTAL_STAGES = 10;
+  const SOLO_TOTAL_STAGES = 10;
   const WORLD_W = 800;
   const WORLD_H = 580;
   const BEST_KEY = 'broken_brick_best_score_v1';
+  const NICK_KEY = 'broken_brick_nickname_v1';
 
   const BRICK_COLS = 10;
   const BRICK_GAP = 6;
@@ -17,6 +18,8 @@
   const PADDLE_H = 14;
   const BASE_PADDLE_W = 114;
   const BALL_R = 7.5;
+
+  const MAX_SAFE_BRICK_BOTTOM = PADDLE_Y - 118;
 
   const PALETTES = [
     ['#38bdf8', '#818cf8', '#f472b6', '#fb923c', '#facc15'],
@@ -34,15 +37,50 @@
     { id: 'life', label: '+1 생명', short: '♥', color: '#fb7185', weight: 10 },
   ];
 
+  const ATTACK_TYPES = [
+    { kind: 'addRow', label: '벽돌 +1줄' },
+    { kind: 'shrink', label: '패들 축소' },
+    { kind: 'speedUp', label: '공 가속' },
+  ];
+
+  // Seeded PRNG (mulberry32) so both players receive identical random maps
+  function createRng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function makeRandomSeed() {
+    if (window.crypto && window.crypto.getRandomValues) {
+      const buf = new Uint32Array(1);
+      window.crypto.getRandomValues(buf);
+      return buf[0] || 1;
+    }
+    return Math.floor(Math.random() * 0xffffffff) || 1;
+  }
+
   // DOM elements
+  const app = document.getElementById('app');
   const canvas = document.getElementById('gameCanvas');
   const ctx = canvas.getContext('2d');
+  const oppCanvas = document.getElementById('opponentCanvas');
+  const oppCtx = oppCanvas.getContext('2d');
+
   const hudStage = document.getElementById('hud-stage');
   const hudScore = document.getElementById('hud-score');
+  const hudBestLabel = document.getElementById('hud-best-label');
   const hudBest = document.getElementById('hud-best');
+  const hudModeItem = document.getElementById('hud-mode-item');
+  const hudModeBadge = document.getElementById('hud-mode-badge');
   const hudLives = document.getElementById('hud-lives');
   const stageDots = document.getElementById('stage-dots');
   const statusPills = document.getElementById('status-pills');
+  const attackAlert = document.getElementById('attack-alert');
 
   const overlay = document.getElementById('overlay');
   const overlayKicker = document.getElementById('overlay-kicker');
@@ -51,23 +89,62 @@
   const overlayStats = document.getElementById('overlay-stats');
   const overlayLegend = document.getElementById('overlay-legend');
   const btnPrimary = document.getElementById('btn-primary');
+  const btnVsOpen = document.getElementById('btn-vs-open');
   const btnSecondary = document.getElementById('btn-secondary');
 
   const btnReroll = document.getElementById('btn-reroll');
   const btnSound = document.getElementById('btn-sound');
   const btnPause = document.getElementById('btn-pause');
+  const btnHome = document.getElementById('btn-home');
 
-  // HiDPI canvas setup
+  // Lobby DOM
+  const lobbyOverlay = document.getElementById('lobby-overlay');
+  const btnLobbyClose = document.getElementById('btn-lobby-close');
+  const inputNickname = document.getElementById('input-nickname');
+  const lobbyMain = document.getElementById('lobby-main');
+  const lobbyRoom = document.getElementById('lobby-room');
+  const ruleGroup = document.getElementById('rule-group');
+  const stagesGroup = document.getElementById('stages-group');
+  const btnCreateRoom = document.getElementById('btn-create-room');
+  const inputRoomCode = document.getElementById('input-room-code');
+  const btnJoinRoom = document.getElementById('btn-join-room');
+  const roomCodeDisplay = document.getElementById('room-code-display');
+  const btnCopyCode = document.getElementById('btn-copy-code');
+  const btnCopyLink = document.getElementById('btn-copy-link');
+  const slotHostName = document.getElementById('slot-host-name');
+  const slotGuestName = document.getElementById('slot-guest-name');
+  const lobbyRuleSummary = document.getElementById('lobby-rule-summary');
+  const btnStartMatch = document.getElementById('btn-start-match');
+  const btnLeaveRoom = document.getElementById('btn-leave-room');
+  const lobbyStatus = document.getElementById('lobby-status');
+
+  // Opponent Panel DOM
+  const opponentPanel = document.getElementById('opponent-panel');
+  const oppConnDot = document.getElementById('opp-conn-dot');
+  const oppNameEl = document.getElementById('opp-name');
+  const oppPingEl = document.getElementById('opp-ping');
+  const oppStageEl = document.getElementById('opp-stage');
+  const oppBricksEl = document.getElementById('opp-bricks');
+  const oppScoreEl = document.getElementById('opp-score');
+  const oppLivesEl = document.getElementById('opp-lives');
+  const oppStatusBadge = document.getElementById('opp-status-badge');
+  const oppRuleTip = document.getElementById('opp-rule-tip');
+
+  // HiDPI setup
   function resizeCanvas() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = WORLD_W * dpr;
     canvas.height = WORLD_H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    oppCanvas.width = 400 * dpr;
+    oppCanvas.height = 290 * dpr;
+    oppCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
 
-  // Audio synthesizer (no external files)
+  // Audio synthesizer
   class SoundFX {
     constructor() {
       this.ctx = null;
@@ -106,48 +183,37 @@
       osc.stop(now + duration + 0.01);
     }
 
-    paddle() {
-      this.tone(240, 0.06, 'triangle', 0.09, 320);
-    }
-
-    wall() {
-      this.tone(180, 0.04, 'sine', 0.05, 140);
-    }
-
+    paddle() { this.tone(240, 0.06, 'triangle', 0.09, 320); }
+    wall() { this.tone(180, 0.04, 'sine', 0.05, 140); }
     brick(combo) {
       const base = 360 + Math.min(combo, 12) * 32;
       this.tone(base, 0.08, 'triangle', 0.085, base * 1.18);
     }
-
-    steel() {
-      this.tone(520, 0.05, 'square', 0.04, 380);
-    }
-
-    toughHit() {
-      this.tone(300, 0.07, 'square', 0.05, 220);
-    }
-
+    steel() { this.tone(520, 0.05, 'square', 0.04, 380); }
+    toughHit() { this.tone(300, 0.07, 'square', 0.05, 220); }
     powerup() {
       this.tone(520, 0.08, 'sine', 0.08, 780);
       setTimeout(() => this.tone(780, 0.12, 'sine', 0.08, 1040), 60);
     }
-
-    loseLife() {
-      this.tone(280, 0.22, 'sawtooth', 0.07, 90);
+    attackSend() {
+      this.tone(620, 0.09, 'square', 0.05, 920);
+      setTimeout(() => this.tone(920, 0.12, 'triangle', 0.07, 1180), 70);
     }
-
+    attackRecv() {
+      this.tone(240, 0.16, 'sawtooth', 0.08, 110);
+      setTimeout(() => this.tone(180, 0.18, 'sawtooth', 0.07, 90), 95);
+    }
+    loseLife() { this.tone(280, 0.22, 'sawtooth', 0.07, 90); }
     stageClear() {
       [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
         setTimeout(() => this.tone(f, 0.18, 'triangle', 0.09), i * 85);
       });
     }
-
     victory() {
       [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
         setTimeout(() => this.tone(f, 0.25, 'triangle', 0.1), i * 100);
       });
     }
-
     gameOver() {
       [330, 293.66, 261.63, 196].forEach((f, i) => {
         setTimeout(() => this.tone(f, 0.22, 'sawtooth', 0.06), i * 120);
@@ -156,9 +222,13 @@
   }
 
   const sfx = new SoundFX();
+  const net = window.NetTransport ? new window.NetTransport() : null;
+  const netUtils = window.BrokenBrickNetUtils || { sanitizeCode: (s) => s };
 
-  // Game state
-  let mode = 'title'; // 'title' | 'playing' | 'paused' | 'stageClear' | 'gameOver' | 'victory'
+  // Core game state
+  let mode = 'title'; // 'title' | 'playing' | 'paused' | 'stageClear' | 'gameOver' | 'victory' | 'vsResult'
+  let sessionType = 'solo'; // 'solo' | 'vs'
+  let totalStages = SOLO_TOTAL_STAGES;
   let stage = 1;
   let score = 0;
   let bestScore = Number(localStorage.getItem(BEST_KEY) || 0);
@@ -167,7 +237,9 @@
   let shakeTime = 0;
   let shakePower = 0;
   let stageBannerTimer = 0;
+  let alertTimer = null;
   let lastTime = 0;
+  let lastAttackCombo = 0;
 
   let paddle = { x: WORLD_W / 2 - BASE_PADDLE_W / 2, w: BASE_PADDLE_W, targetW: BASE_PADDLE_W };
   let balls = [];
@@ -176,11 +248,13 @@
   let particles = [];
   let popups = [];
 
-  // Temporary effect timers (seconds)
+  // Buffs & debuffs (seconds)
   let effects = {
     wide: 0,
     slow: 0,
     pierce: 0,
+    shrink: 0,
+    speedUp: 0,
   };
 
   // Input state
@@ -188,17 +262,71 @@
   let pointerActive = false;
   let pointerX = WORLD_W / 2;
 
-  // Helpers
-  function rand(min, max) {
-    return min + Math.random() * (max - min);
+  // 2P Online State
+  const vs = {
+    lobbyOpen: false,
+    rule: 'race', // 'race' | 'battle'
+    stages: 3,
+    matchSeed: 1,
+    myName: localStorage.getItem(NICK_KEY) || '',
+    oppName: '상대방',
+    hostName: '방장',
+    guestName: '',
+    connected: false,
+    matchActive: false,
+    pingMs: null,
+    pingTimer: null,
+    stateTimer: 0,
+    bricksDirty: false,
+    myRematch: false,
+    oppRematch: false,
+    oppState: {
+      stage: 1,
+      score: 0,
+      lives: 3,
+      bricksLeft: 0,
+      paddleX: WORLD_W / 2 - BASE_PADDLE_W / 2,
+      paddleW: BASE_PADDLE_W,
+      balls: [],
+      bricks: [],
+      dead: false,
+      cleared: false,
+      shrink: false,
+      speedUp: false,
+      wide: false,
+    },
+  };
+
+  if (vs.myName) {
+    inputNickname.value = vs.myName;
   }
 
-  function randInt(min, max) {
-    return Math.floor(rand(min, max + 1));
+  // Helpers
+  function rand(min, max, rng = Math.random) {
+    return min + rng() * (max - min);
+  }
+
+  function randInt(min, max, rng = Math.random) {
+    return Math.floor(rand(min, max + 1, rng));
   }
 
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
+  }
+
+  function getMyName() {
+    const val = (inputNickname.value || '').trim().slice(0, 10);
+    if (val) {
+      vs.myName = val;
+      localStorage.setItem(NICK_KEY, val);
+      return val;
+    }
+    if (net && net.isHost()) return '방장';
+    return '플레이어';
+  }
+
+  function getRuleLabel(rule) {
+    return rule === 'battle' ? '배틀(방해)' : '레이스';
   }
 
   function pickPowerupType() {
@@ -215,39 +343,49 @@
     return 335 + (stageNum - 1) * 19;
   }
 
-  // Generate random symmetric brick pattern for the given stage (1~10)
-  function generateStageBricks(stageNum, attempt = 0) {
+  function getTargetPaddleW() {
+    if (effects.shrink > 0) return BASE_PADDLE_W * 0.66;
+    if (effects.wide > 0) return BASE_PADDLE_W * 1.48;
+    return BASE_PADDLE_W;
+  }
+
+  function getCurrentBallSpeed(ball) {
+    let mult = 1;
+    if (effects.speedUp > 0) mult = 1.28;
+    else if (effects.slow > 0) mult = 0.72;
+    return ball.speed * mult;
+  }
+
+  // Seed-capable random symmetric brick layout generator
+  function generateStageBricks(stageNum, seed = null, attempt = 0) {
+    const rng = seed !== null ? createRng((seed + attempt * 7919) >>> 0) : Math.random;
     const list = [];
-    const palette = PALETTES[(stageNum - 1 + randInt(0, PALETTES.length - 1)) % PALETTES.length];
+    const palette = PALETTES[(stageNum - 1 + randInt(0, PALETTES.length - 1, rng)) % PALETTES.length];
     const rows = clamp(4 + Math.floor((stageNum + 1) / 2), 4, 9);
     const halfCols = Math.ceil(BRICK_COLS / 2);
 
-    // Pick a random pattern bias per generation so every run feels distinct
-    const patternStyle = randInt(0, 3);
-    const density = clamp(0.62 + stageNum * 0.025 + rand(-0.06, 0.06), 0.56, 0.92);
+    const patternStyle = randInt(0, 3, rng);
+    const density = clamp(0.62 + stageNum * 0.025 + rand(-0.06, 0.06, rng), 0.56, 0.92);
     const hp2Chance = stageNum >= 2 ? clamp((stageNum - 1) * 0.065, 0.08, 0.36) : 0;
     const hp3Chance = stageNum >= 4 ? clamp((stageNum - 3) * 0.045, 0.06, 0.24) : 0;
     const steelChance = stageNum >= 6 ? clamp((stageNum - 5) * 0.022, 0.03, 0.09) : 0;
     const itemChance = 0.14;
 
     let steelCount = 0;
-    const maxSteel = Math.min(4, Math.floor((stageNum - 4) / 2) * 2); // Always even for symmetry
+    const maxSteel = Math.min(4, Math.floor((stageNum - 4) / 2) * 2);
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < halfCols; c++) {
-        let filled = Math.random() < density;
+        let filled = rng() < density;
 
         if (patternStyle === 1) {
-          // Diamond / pyramid bias
           const centerDist = Math.abs(c - (halfCols - 1)) + Math.abs(r - (rows - 1) / 2);
-          filled = centerDist < rows * 0.72 && Math.random() < density + 0.15;
+          filled = centerDist < rows * 0.72 && rng() < density + 0.15;
         } else if (patternStyle === 2) {
-          // Checkerboard-inspired clusters
-          if ((r + c) % 2 === 0) filled = Math.random() < Math.min(0.95, density + 0.2);
-          else filled = Math.random() < Math.max(0.25, density - 0.32);
+          if ((r + c) % 2 === 0) filled = rng() < Math.min(0.95, density + 0.2);
+          else filled = rng() < Math.max(0.25, density - 0.32);
         } else if (patternStyle === 3) {
-          // Horizontal bands with gaps
-          if (r % 3 === 1 && Math.random() < 0.35) filled = false;
+          if (r % 3 === 1 && rng() < 0.35) filled = false;
         }
 
         if (!filled) continue;
@@ -255,12 +393,11 @@
         const mirrorC = BRICK_COLS - 1 - c;
         const isCenter = c === mirrorC;
 
-        // Choose brick type
         let type = 'normal';
         let maxHp = 1;
         let hasItem = false;
 
-        const roll = Math.random();
+        const roll = rng();
         if (
           r >= 1 &&
           r < rows - 1 &&
@@ -275,11 +412,9 @@
           maxHp = 3;
         } else if (roll < steelChance + hp3Chance + hp2Chance) {
           maxHp = 2;
-        } else {
-          maxHp = 1;
         }
 
-        if (type !== 'steel' && Math.random() < itemChance) {
+        if (type !== 'steel' && rng() < itemChance) {
           hasItem = true;
         }
 
@@ -304,13 +439,11 @@
       }
     }
 
-    // Guarantee at least 12 breakable bricks so a stage is always meaningful
     const breakable = list.filter((b) => b.type !== 'steel');
     if (breakable.length < 12 && attempt < 8) {
-      return generateStageBricks(stageNum, attempt + 1);
+      return generateStageBricks(stageNum, seed, attempt + 1);
     }
 
-    // Fallback: ensure a solid row if repeated random draws were too sparse
     if (breakable.length < 12) {
       for (let c = 0; c < BRICK_COLS; c++) {
         list.push({
@@ -330,9 +463,8 @@
       return list;
     }
 
-    // Guarantee at least 1 item brick per stage
     if (!breakable.some((b) => b.hasItem)) {
-      breakable[randInt(0, breakable.length - 1)].hasItem = true;
+      breakable[randInt(0, breakable.length - 1, rng)].hasItem = true;
     }
 
     return list;
@@ -364,14 +496,7 @@
         launched = true;
       }
     }
-    if (launched) {
-      sfx.paddle();
-    }
-  }
-
-  function getCurrentBallSpeed(ball) {
-    const slowMult = effects.slow > 0 ? 0.72 : 1;
-    return ball.speed * slowMult;
+    if (launched) sfx.paddle();
   }
 
   function normalizeBallSpeed(ball) {
@@ -383,7 +508,6 @@
       ball.vx *= ratio;
       ball.vy *= ratio;
     }
-    // Prevent nearly-horizontal infinite bouncing
     const minVy = target * 0.24;
     if (Math.abs(ball.vy) < minVy) {
       const signY = ball.vy >= 0 ? 1 : -1;
@@ -393,29 +517,88 @@
     }
   }
 
+  function resetEffects() {
+    effects.wide = 0;
+    effects.slow = 0;
+    effects.pierce = 0;
+    effects.shrink = 0;
+    effects.speedUp = 0;
+  }
+
+  function getStageSeed(stageNum) {
+    if (sessionType !== 'vs') return null;
+    return (vs.matchSeed + stageNum * 9973) >>> 0;
+  }
+
   function loadStage(stageNum, { keepEffects = false } = {}) {
     stage = stageNum;
-    bricks = generateStageBricks(stageNum);
+    bricks = generateStageBricks(stageNum, getStageSeed(stageNum));
     powerups = [];
     particles = [];
     popups = [];
     combo = 0;
+    lastAttackCombo = 0;
 
     if (!keepEffects) {
-      effects.wide = 0;
-      effects.slow = 0;
-      effects.pierce = 0;
+      resetEffects();
     }
 
-    paddle.targetW = effects.wide > 0 ? BASE_PADDLE_W * 1.48 : BASE_PADDLE_W;
+    paddle.targetW = getTargetPaddleW();
     paddle.w = paddle.targetW;
     paddle.x = clamp(paddle.x, 8, WORLD_W - paddle.w - 8);
     balls = [createAttachedBall()];
-    stageBannerTimer = 1.6;
+    stageBannerTimer = 1.5;
+
+    if (sessionType === 'vs') {
+      vs.bricksDirty = true;
+      sendBricksSnapshot();
+      sendStateSnapshot();
+    }
+
     updateHUD();
   }
 
-  function startNewGame() {
+  function enterSoloLayout() {
+    sessionType = 'solo';
+    totalStages = SOLO_TOTAL_STAGES;
+    app.classList.remove('vs-active');
+    opponentPanel.hidden = true;
+    hudModeItem.hidden = true;
+    hudBestLabel.textContent = '최고';
+    hudBest.textContent = bestScore.toLocaleString('ko-KR');
+    btnReroll.disabled = false;
+    btnPause.disabled = false;
+  }
+
+  function enterVsLayout() {
+    sessionType = 'vs';
+    totalStages = vs.stages;
+    app.classList.add('vs-active');
+    opponentPanel.hidden = false;
+    hudModeItem.hidden = false;
+    hudModeBadge.textContent = getRuleLabel(vs.rule);
+    hudModeBadge.classList.toggle('battle', vs.rule === 'battle');
+    hudBestLabel.textContent = '상대';
+    hudBest.textContent = String(vs.oppState.score.toLocaleString('ko-KR'));
+    btnReroll.disabled = true;
+    btnPause.disabled = true;
+    oppNameEl.textContent = vs.oppName;
+    oppConnDot.classList.toggle('off', !vs.connected);
+    oppRuleTip.textContent =
+      vs.rule === 'battle'
+        ? '배틀 모드: 5콤보 · 아이템 벽돌 파괴 시 상대 방해!'
+        : '레이스 모드: 같은 랜덤 배치를 먼저 클리어하세요!';
+  }
+
+  function startSoloGame() {
+    closeLobby();
+    if (net && net.isConnected()) {
+      net.disconnect();
+    }
+    stopPingLoop();
+    vs.matchActive = false;
+    enterSoloLayout();
+
     score = 0;
     lives = 3;
     paddle.x = WORLD_W / 2 - BASE_PADDLE_W / 2;
@@ -425,17 +608,93 @@
     sfx.ensure();
   }
 
+  function startVsMatch(payload) {
+    closeLobby();
+    vs.matchSeed = payload.matchSeed;
+    vs.rule = payload.rule;
+    vs.stages = payload.totalStages;
+    vs.hostName = payload.hostName || vs.hostName;
+    vs.guestName = payload.guestName || vs.guestName;
+    vs.oppName = net.isHost() ? vs.guestName : vs.hostName;
+    vs.matchActive = true;
+    vs.myRematch = false;
+    vs.oppRematch = false;
+    vs.stateTimer = 0;
+
+    vs.oppState = {
+      stage: 1,
+      score: 0,
+      lives: 3,
+      bricksLeft: 0,
+      paddleX: WORLD_W / 2 - BASE_PADDLE_W / 2,
+      paddleW: BASE_PADDLE_W,
+      balls: [],
+      bricks: [],
+      dead: false,
+      cleared: false,
+      shrink: false,
+      speedUp: false,
+      wide: false,
+    };
+
+    oppStatusBadge.hidden = true;
+    enterVsLayout();
+    startPingLoop();
+
+    score = 0;
+    lives = 3;
+    paddle.x = WORLD_W / 2 - BASE_PADDLE_W / 2;
+    loadStage(1, { keepEffects: false });
+    mode = 'playing';
+    hideOverlay();
+    showAttackAlert(
+      vs.rule === 'battle' ? '배틀 대전 시작! 5콤보로 공격하세요!' : '레이스 대전 시작! 먼저 클리어하세요!',
+      true,
+      2000
+    );
+    sfx.ensure();
+  }
+
+  function goHome() {
+    if (vs.matchActive || (net && net.isConnected())) {
+      net.disconnect();
+    }
+    stopPingLoop();
+    vs.matchActive = false;
+    vs.connected = false;
+    closeLobby();
+    enterSoloLayout();
+    score = 0;
+    lives = 3;
+    loadStage(1, { keepEffects: false });
+    mode = 'title';
+    showTitleOverlay();
+  }
+
+  function showTitleOverlay() {
+    btnVsOpen.hidden = false;
+    showOverlay({
+      kicker: '10 STAGES & ONLINE 2P',
+      title: '브로큰 브릭',
+      desc: '총 10판, 판마다 랜덤으로 배치되는 벽돌을 모두 깨보세요!<br>혼자 즐기거나, 초대 링크로 가족·친구와 실시간 대전할 수 있어요.',
+      primaryLabel: '혼자 시작',
+      showStats: false,
+      showLegend: true,
+    });
+  }
+
   function nextStage() {
-    if (stage < TOTAL_STAGES) {
+    if (stage < totalStages) {
       loadStage(stage + 1, { keepEffects: false });
       mode = 'playing';
       hideOverlay();
-    } else {
-      startNewGame();
+    } else if (sessionType === 'solo') {
+      startSoloGame();
     }
   }
 
   function rerollCurrentStage() {
+    if (sessionType === 'vs') return;
     if (mode !== 'playing' && mode !== 'paused') return;
     loadStage(stage, { keepEffects: false });
     mode = 'playing';
@@ -444,8 +703,10 @@
   }
 
   function togglePause() {
+    if (sessionType === 'vs') return;
     if (mode === 'playing') {
       mode = 'paused';
+      btnVsOpen.hidden = true;
       showOverlay({
         kicker: 'PAUSED',
         title: '일시정지',
@@ -462,19 +723,127 @@
   }
 
   function updateBestScore() {
+    if (sessionType !== 'solo') return;
     if (score > bestScore) {
       bestScore = score;
       localStorage.setItem(BEST_KEY, String(bestScore));
     }
   }
 
+  function getBreakableLeft() {
+    let count = 0;
+    for (const b of bricks) {
+      if (b.alive && b.type !== 'steel') count += 1;
+    }
+    return count;
+  }
+
+  // Attack Banner
+  function showAttackAlert(text, isSent = false, duration = 1700) {
+    attackAlert.textContent = text;
+    attackAlert.classList.toggle('sent', isSent);
+    attackAlert.hidden = false;
+    if (alertTimer) clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => {
+      attackAlert.hidden = true;
+    }, duration);
+  }
+
+  // Battle Mode Attacks
+  function sendRandomAttack(reasonText) {
+    if (sessionType !== 'vs' || vs.rule !== 'battle' || !vs.connected) return;
+    const attack = ATTACK_TYPES[randInt(0, ATTACK_TYPES.length - 1)];
+    net.send('attack', { kind: attack.kind, label: attack.label, from: getMyName() });
+    sfx.attackSend();
+    showAttackAlert(`⚔ ${reasonText} → 상대 ${attack.label}!`, true, 1600);
+    addPopup(WORLD_W / 2, WORLD_H * 0.36, `공격 전송: ${attack.label}!`, '#38bdf8', 18);
+  }
+
+  function applyIncomingAttack(payload) {
+    if (sessionType !== 'vs' || mode !== 'playing' || !vs.matchActive) return;
+    const kind = payload?.kind;
+    sfx.attackRecv();
+    addShake(7, 0.24);
+
+    if (kind === 'shrink') {
+      effects.wide = 0;
+      effects.shrink = 7;
+      paddle.targetW = getTargetPaddleW();
+      showAttackAlert('⚠ 공격 받음! 패들 축소 (7초)', false, 1900);
+      addPopup(paddle.x + paddle.w / 2, PADDLE_Y - 26, '패들 축소!', '#fb7185', 18);
+    } else if (kind === 'speedUp') {
+      effects.slow = 0;
+      effects.speedUp = 6;
+      balls.forEach(normalizeBallSpeed);
+      showAttackAlert('⚠ 공격 받음! 공 가속 (6초)', false, 1900);
+      addPopup(WORLD_W / 2, WORLD_H * 0.45, '공 가속!', '#fb7185', 18);
+    } else if (kind === 'addRow') {
+      addGarbageRow();
+      showAttackAlert('⚠ 공격 받음! 벽돌 +1줄 추가!', false, 1900);
+      addPopup(WORLD_W / 2, WORLD_H * 0.45, '벽돌 +1줄!', '#fb7185', 18);
+    }
+
+    updateHUD();
+    vs.bricksDirty = true;
+    sendBricksSnapshot();
+    sendStateSnapshot();
+  }
+
+  function addGarbageRow() {
+    const stepY = BRICK_H + BRICK_GAP;
+    let maxBottom = 0;
+    for (const b of bricks) {
+      if (b.alive && b.y + b.h > maxBottom) maxBottom = b.y + b.h;
+    }
+
+    // Only push existing bricks down if there is comfortable room above the paddle
+    if (maxBottom + stepY <= MAX_SAFE_BRICK_BOTTOM) {
+      for (const b of bricks) {
+        if (b.alive) b.y += stepY;
+      }
+      const palette = ['#fb7185', '#f43f5e', '#e11d48', '#f97316'];
+      const hole1 = randInt(0, 4);
+      const hole2 = BRICK_COLS - 1 - hole1;
+      for (let c = 0; c < BRICK_COLS; c++) {
+        if (c === hole1 || c === hole2) continue;
+        bricks.push({
+          x: BRICK_SIDE + c * (BRICK_W + BRICK_GAP),
+          y: BRICK_TOP,
+          w: BRICK_W,
+          h: BRICK_H,
+          hp: 1,
+          maxHp: 1,
+          type: 'normal',
+          color: palette[c % palette.length],
+          hasItem: false,
+          flash: 0.2,
+          alive: true,
+        });
+      }
+    } else {
+      // Board is already low: reinforce up to 4 existing breakable bricks instead of overlapping paddle
+      const candidates = bricks.filter((b) => b.alive && b.type !== 'steel' && b.maxHp < 3);
+      for (let i = 0; i < Math.min(4, candidates.length); i++) {
+        const idx = randInt(0, candidates.length - 1);
+        const target = candidates.splice(idx, 1)[0];
+        target.hp += 1;
+        target.maxHp = Math.min(3, Math.max(target.maxHp, target.hp));
+        target.flash = 0.22;
+      }
+    }
+  }
+
   // UI helpers
   function updateHUD() {
-    hudStage.textContent = `${stage} / ${TOTAL_STAGES}`;
+    hudStage.textContent = `${stage} / ${totalStages}`;
     hudScore.textContent = score.toLocaleString('ko-KR');
-    hudBest.textContent = bestScore.toLocaleString('ko-KR');
 
-    // Lives
+    if (sessionType === 'vs') {
+      hudBest.textContent = vs.oppState.score.toLocaleString('ko-KR');
+    } else {
+      hudBest.textContent = bestScore.toLocaleString('ko-KR');
+    }
+
     hudLives.innerHTML = '';
     const maxDisplay = Math.max(3, lives);
     for (let i = 0; i < maxDisplay; i++) {
@@ -483,12 +852,11 @@
       hudLives.appendChild(dot);
     }
 
-    // Stage progress dots
     stageDots.innerHTML = '';
-    for (let i = 1; i <= TOTAL_STAGES; i++) {
+    for (let i = 1; i <= totalStages; i++) {
       const el = document.createElement('span');
       el.className = 'stage-dot';
-      if (i < stage || (mode === 'victory' && i <= TOTAL_STAGES)) {
+      if (i < stage || (mode === 'victory' && i <= totalStages)) {
         el.classList.add('cleared');
       } else if (i === stage && mode !== 'victory') {
         el.classList.add('current');
@@ -496,12 +864,13 @@
       stageDots.appendChild(el);
     }
 
-    // Power-up pills
     statusPills.innerHTML = '';
     const activeList = [
       { key: 'wide', label: '패들 확장', color: '#34d399' },
       { key: 'slow', label: '슬로우', color: '#a78bfa' },
       { key: 'pierce', label: '관통볼', color: '#fb923c' },
+      { key: 'shrink', label: '패들 축소', color: '#fb7185' },
+      { key: 'speedUp', label: '공 가속', color: '#f97316' },
     ];
     for (const item of activeList) {
       if (effects[item.key] > 0) {
@@ -512,6 +881,17 @@
         statusPills.appendChild(pill);
       }
     }
+
+    // Update opponent panel stats
+    if (sessionType === 'vs') {
+      oppStageEl.textContent = `${vs.oppState.stage} / ${totalStages}`;
+      oppBricksEl.textContent = String(vs.oppState.bricksLeft);
+      oppScoreEl.textContent = vs.oppState.score.toLocaleString('ko-KR');
+      const liveCnt = Math.max(0, vs.oppState.lives);
+      oppLivesEl.textContent = liveCnt > 0 ? '♥'.repeat(Math.min(5, liveCnt)) : '탈락';
+      oppPingEl.textContent = vs.pingMs !== null ? `${vs.pingMs} ms` : '-- ms';
+      oppConnDot.classList.toggle('off', !vs.connected);
+    }
   }
 
   function showOverlay({
@@ -521,12 +901,16 @@
     primaryLabel,
     secondaryLabel = null,
     showStats = false,
+    statsHtml = null,
     showLegend = false,
+    showVsBtn = false,
   }) {
     overlayKicker.textContent = kicker;
     overlayTitle.textContent = title;
     overlayDesc.innerHTML = desc;
     btnPrimary.textContent = primaryLabel;
+    btnPrimary.disabled = false;
+    btnVsOpen.hidden = !showVsBtn && mode !== 'title';
 
     if (secondaryLabel) {
       btnSecondary.textContent = secondaryLabel;
@@ -535,10 +919,13 @@
       btnSecondary.hidden = true;
     }
 
-    if (showStats) {
+    if (statsHtml) {
+      overlayStats.hidden = false;
+      overlayStats.innerHTML = statsHtml;
+    } else if (showStats) {
       overlayStats.hidden = false;
       overlayStats.innerHTML = `
-        <div class="stat-box"><span>스테이지</span><strong>${stage} / ${TOTAL_STAGES}</strong></div>
+        <div class="stat-box"><span>스테이지</span><strong>${stage} / ${totalStages}</strong></div>
         <div class="stat-box"><span>점수</span><strong>${score.toLocaleString('ko-KR')}</strong></div>
         <div class="stat-box"><span>최고 점수</span><strong>${bestScore.toLocaleString('ko-KR')}</strong></div>
       `;
@@ -552,6 +939,50 @@
 
   function hideOverlay() {
     overlay.classList.add('hidden');
+  }
+
+  // Lobby helpers
+  function setLobbyStatus(text, type = '') {
+    lobbyStatus.textContent = text;
+    lobbyStatus.className = 'lobby-status' + (type ? ` ${type}` : '');
+  }
+
+  function refreshLobbyRoomView() {
+    const code = net ? net.getCode() : '';
+    roomCodeDisplay.textContent = code || '----';
+    slotHostName.textContent = vs.hostName || '방장';
+    slotGuestName.textContent = vs.connected ? vs.guestName || '참가자' : '대기 중...';
+    slotGuestName.classList.toggle('waiting-text', !vs.connected);
+    lobbyRuleSummary.textContent = `규칙: ${getRuleLabel(vs.rule)} · 총 ${vs.stages}판 (동일 랜덤 시드)`;
+
+    const isHost = net && net.isHost();
+    btnStartMatch.hidden = !(isHost && vs.connected);
+  }
+
+  function openLobby(prefillCode = '') {
+    vs.lobbyOpen = true;
+    hideOverlay();
+    lobbyOverlay.classList.remove('hidden');
+    if (prefillCode) {
+      inputRoomCode.value = netUtils.sanitizeCode(prefillCode);
+    }
+    if (net && (net.getCode() || net.isConnected())) {
+      lobbyMain.hidden = true;
+      lobbyRoom.hidden = false;
+      refreshLobbyRoomView();
+    } else {
+      lobbyMain.hidden = false;
+      lobbyRoom.hidden = true;
+      setLobbyStatus('');
+    }
+  }
+
+  function closeLobby() {
+    vs.lobbyOpen = false;
+    lobbyOverlay.classList.add('hidden');
+    if (mode === 'title' && !vs.matchActive) {
+      showTitleOverlay();
+    }
   }
 
   // Particles & Popups
@@ -573,15 +1004,7 @@
   }
 
   function addPopup(x, y, text, color = '#f8fafc', size = 15) {
-    popups.push({
-      x,
-      y,
-      text,
-      color,
-      size,
-      life: 0.85,
-      maxLife: 0.85,
-    });
+    popups.push({ x, y, text, color, size, life: 0.85, maxLife: 0.85 });
   }
 
   function addShake(power, duration = 0.12) {
@@ -591,13 +1014,7 @@
 
   function spawnPowerup(x, y) {
     const info = pickPowerupType();
-    powerups.push({
-      x,
-      y,
-      vy: 145,
-      r: 12,
-      ...info,
-    });
+    powerups.push({ x, y, vy: 145, r: 12, ...info });
   }
 
   function applyPowerup(p) {
@@ -606,10 +1023,12 @@
     updateBestScore();
 
     if (p.id === 'wide') {
+      effects.shrink = 0;
       effects.wide = 12;
-      paddle.targetW = BASE_PADDLE_W * 1.48;
+      paddle.targetW = getTargetPaddleW();
       addPopup(p.x, p.y, '패들 확장!', p.color, 16);
     } else if (p.id === 'slow') {
+      effects.speedUp = 0;
       effects.slow = 10;
       balls.forEach(normalizeBallSpeed);
       addPopup(p.x, p.y, '공 느리게!', p.color, 16);
@@ -653,7 +1072,6 @@
 
   // Collisions
   function handleBrickCollision(ball, brick) {
-    // Circle vs AABB closest point
     const closestX = clamp(ball.x, brick.x, brick.x + brick.w);
     const closestY = clamp(ball.y, brick.y, brick.y + brick.h);
     const dx = ball.x - closestX;
@@ -664,7 +1082,6 @@
     const pierceActive = effects.pierce > 0 && brick.type !== 'steel';
 
     if (!pierceActive) {
-      // Determine reflection axis via overlap depth
       const overlapLeft = ball.x + ball.r - brick.x;
       const overlapRight = brick.x + brick.w - (ball.x - ball.r);
       const overlapTop = ball.y + ball.r - brick.y;
@@ -710,7 +1127,23 @@
 
       if (brick.hasItem) {
         spawnPowerup(brick.x + brick.w / 2, brick.y + brick.h / 2);
+        if (sessionType === 'vs' && vs.rule === 'battle' && Math.random() < 0.45) {
+          sendRandomAttack('아이템 벽돌');
+        }
       }
+
+      if (
+        sessionType === 'vs' &&
+        vs.rule === 'battle' &&
+        combo > 0 &&
+        combo % 5 === 0 &&
+        combo !== lastAttackCombo
+      ) {
+        lastAttackCombo = combo;
+        sendRandomAttack(`${combo}콤보`);
+      }
+
+      if (sessionType === 'vs') vs.bricksDirty = true;
       updateHUD();
     } else {
       score += 20;
@@ -718,22 +1151,76 @@
       sfx.toughHit();
       spawnParticles(closestX, closestY, '#f8fafc', 6);
       addShake(2.2, 0.06);
+      if (sessionType === 'vs') vs.bricksDirty = true;
       updateHUD();
     }
 
     return true;
   }
 
+  function finishVsMatch({ didWin, reason, oppScore = vs.oppState.score, oppStage = vs.oppState.stage }) {
+    if (!vs.matchActive && mode === 'vsResult') return;
+    vs.matchActive = false;
+    mode = 'vsResult';
+    vs.myRematch = false;
+    vs.oppRematch = false;
+    btnVsOpen.hidden = true;
+
+    if (didWin) sfx.victory();
+    else sfx.gameOver();
+
+    const myName = getMyName();
+    showOverlay({
+      kicker: `${getRuleLabel(vs.rule)} · ${totalStages}판 대전 결과`,
+      title: didWin ? '🏆 승리했습니다!' : '아쉽지만 패배!',
+      desc: reason,
+      primaryLabel: '다시 대결하기',
+      secondaryLabel: '메뉴로',
+      statsHtml: `
+        <div class="stat-box"><span>${myName} (나)</span><strong>${stage}판 · ${score.toLocaleString('ko-KR')}점</strong></div>
+        <div class="stat-box"><span>${vs.oppName}</span><strong>${oppStage}판 · ${oppScore.toLocaleString('ko-KR')}점</strong></div>
+      `,
+      showLegend: false,
+      showVsBtn: false,
+    });
+    updateHUD();
+  }
+
   function checkStageClear() {
-    const remaining = bricks.some((b) => b.alive && b.type !== 'steel');
-    if (remaining) return;
+    if (getBreakableLeft() > 0) return;
 
     const bonus = 500 + stage * 150;
     score += bonus;
     updateBestScore();
     updateHUD();
 
-    if (stage >= TOTAL_STAGES) {
+    if (sessionType === 'vs') {
+      if (stage >= totalStages) {
+        net.send('matchEnd', {
+          winnerIsSender: true,
+          reason: `${getMyName()}님이 ${totalStages}판을 먼저 클리어했습니다!`,
+          senderScore: score,
+          senderStage: stage,
+        });
+        finishVsMatch({
+          didWin: true,
+          reason: `${totalStages}판을 상대보다 먼저 모두 클리어했습니다!`,
+        });
+      } else {
+        sfx.stageClear();
+        if (vs.rule === 'battle') {
+          sendRandomAttack(`${stage}판 돌파`);
+        } else {
+          showAttackAlert(`${stage}판 클리어! 다음 판 진입 (+${bonus}점)`, true, 1600);
+        }
+        loadStage(stage + 1, { keepEffects: false });
+      }
+      return;
+    }
+
+    // Solo mode
+    btnVsOpen.hidden = true;
+    if (stage >= totalStages) {
       mode = 'victory';
       sfx.victory();
       showOverlay({
@@ -741,6 +1228,7 @@
         title: '10판 올 클리어! 🎉',
         desc: `모든 랜덤 스테이지를 돌파했습니다!<br>클리어 보너스 +${bonus.toLocaleString('ko-KR')}점`,
         primaryLabel: '새로 도전하기',
+        secondaryLabel: '메뉴로',
         showStats: true,
         showLegend: false,
       });
@@ -759,6 +1247,193 @@
     }
   }
 
+  // Networking sync
+  function sendBricksSnapshot() {
+    if (sessionType !== 'vs' || !net || !net.isConnected()) return;
+    const compact = [];
+    for (const b of bricks) {
+      if (!b.alive) continue;
+      compact.push([
+        Math.round(b.x),
+        Math.round(b.y),
+        b.hp === Infinity ? 99 : b.hp,
+        b.maxHp === Infinity ? 99 : b.maxHp,
+        b.type === 'steel' ? 1 : 0,
+        b.color,
+        b.hasItem ? 1 : 0,
+      ]);
+    }
+    net.send('bricks', { bricks: compact, left: getBreakableLeft() });
+    vs.bricksDirty = false;
+  }
+
+  function sendStateSnapshot() {
+    if (sessionType !== 'vs' || !net || !net.isConnected()) return;
+    net.send('state', {
+      stage,
+      score,
+      lives,
+      bricksLeft: getBreakableLeft(),
+      paddleX: Math.round(paddle.x),
+      paddleW: Math.round(paddle.w),
+      balls: balls.map((b) => [Math.round(b.x), Math.round(b.y)]),
+      dead: lives <= 0,
+      cleared: mode === 'vsResult' && stage >= totalStages && getBreakableLeft() === 0,
+      shrink: effects.shrink > 0,
+      speedUp: effects.speedUp > 0,
+      wide: effects.wide > 0,
+    });
+  }
+
+  function startPingLoop() {
+    stopPingLoop();
+    vs.pingTimer = setInterval(() => {
+      if (net && net.isConnected()) {
+        net.send('ping', { t: Date.now() });
+      }
+    }, 2200);
+  }
+
+  function stopPingLoop() {
+    if (vs.pingTimer) {
+      clearInterval(vs.pingTimer);
+      vs.pingTimer = null;
+    }
+    vs.pingMs = null;
+  }
+
+  if (net) {
+    net.on('open', () => {
+      vs.connected = true;
+      const myName = getMyName();
+      if (net.isHost()) {
+        vs.hostName = myName;
+      } else {
+        vs.guestName = myName;
+      }
+      net.send('hello', { name: myName });
+      setLobbyStatus('상대방과 연결되었습니다!', 'ok');
+      refreshLobbyRoomView();
+      updateHUD();
+    });
+
+    net.on('message', ({ type, payload }) => {
+      if (type === 'hello') {
+        if (net.isHost()) {
+          vs.guestName = payload.name || '상대방';
+          vs.oppName = vs.guestName;
+          // Send host name and current room rules to guest
+          net.send('roomInfo', {
+            hostName: vs.hostName,
+            rule: vs.rule,
+            stages: vs.stages,
+          });
+        } else {
+          vs.hostName = payload.name || '방장';
+          vs.oppName = vs.hostName;
+        }
+        refreshLobbyRoomView();
+      } else if (type === 'roomInfo') {
+        vs.hostName = payload.hostName || '방장';
+        vs.oppName = vs.hostName;
+        vs.rule = payload.rule || 'race';
+        vs.stages = payload.stages || 3;
+        refreshLobbyRoomView();
+      } else if (type === 'roomFull') {
+        setLobbyStatus('이미 2명이 접속 중인 방입니다.', 'error');
+        net.disconnect({ silent: true });
+      } else if (type === 'matchStart') {
+        startVsMatch(payload);
+      } else if (type === 'state') {
+        vs.oppState.stage = payload.stage ?? 1;
+        vs.oppState.score = payload.score ?? 0;
+        vs.oppState.lives = payload.lives ?? 0;
+        vs.oppState.bricksLeft = payload.bricksLeft ?? 0;
+        vs.oppState.paddleX = payload.paddleX ?? WORLD_W / 2 - BASE_PADDLE_W / 2;
+        vs.oppState.paddleW = payload.paddleW ?? BASE_PADDLE_W;
+        vs.oppState.balls = payload.balls || [];
+        vs.oppState.dead = Boolean(payload.dead);
+        vs.oppState.cleared = Boolean(payload.cleared);
+        vs.oppState.shrink = Boolean(payload.shrink);
+        vs.oppState.speedUp = Boolean(payload.speedUp);
+        vs.oppState.wide = Boolean(payload.wide);
+        updateHUD();
+      } else if (type === 'bricks') {
+        vs.oppState.bricks = payload.bricks || [];
+        vs.oppState.bricksLeft = payload.left ?? 0;
+      } else if (type === 'attack') {
+        applyIncomingAttack(payload);
+      } else if (type === 'matchEnd') {
+        const oppScore = payload.senderScore ?? vs.oppState.score;
+        const oppStage = payload.senderStage ?? vs.oppState.stage;
+        const didWin = !payload.winnerIsSender;
+        finishVsMatch({
+          didWin,
+          reason: didWin
+            ? `${vs.oppName}님의 생명이 모두 소진되었습니다!`
+            : payload.reason || `${vs.oppName}님이 먼저 승리했습니다!`,
+          oppScore,
+          oppStage,
+        });
+      } else if (type === 'rematch') {
+        vs.oppRematch = true;
+        if (vs.myRematch) {
+          if (net.isHost()) triggerHostMatchStart();
+        } else if (mode === 'vsResult') {
+          overlayDesc.innerHTML = `${vs.oppName}님이 재대결을 원합니다!<br>버튼을 누르면 바로 다음 판이 시작됩니다.`;
+        }
+      } else if (type === 'ping') {
+        net.send('pong', { t: payload.t });
+      } else if (type === 'pong') {
+        vs.pingMs = Math.max(1, Date.now() - payload.t);
+        if (sessionType === 'vs') oppPingEl.textContent = `${vs.pingMs} ms`;
+      }
+    });
+
+    net.on('close', ({ reason }) => {
+      vs.connected = false;
+      stopPingLoop();
+      updateHUD();
+      if (reason !== 'opponent_left') return;
+
+      if (vs.matchActive) {
+        vs.matchActive = false;
+        mode = 'vsResult';
+        showOverlay({
+          kicker: 'DISCONNECTED',
+          title: '연결이 끊겼습니다',
+          desc: `${vs.oppName}님의 연결이 종료되었습니다.`,
+          primaryLabel: '로비로 돌아가기',
+          secondaryLabel: '메뉴로',
+          showStats: false,
+          showVsBtn: false,
+        });
+      } else if (vs.lobbyOpen) {
+        setLobbyStatus('상대방이 방을 나갔습니다.', 'error');
+        refreshLobbyRoomView();
+      }
+    });
+
+    net.on('error', (err) => {
+      if (vs.lobbyOpen) {
+        setLobbyStatus(err.message || '연결 오류가 발생했습니다.', 'error');
+      }
+    });
+  }
+
+  function triggerHostMatchStart() {
+    if (!net || !net.isHost() || !net.isConnected()) return;
+    const payload = {
+      matchSeed: makeRandomSeed(),
+      rule: vs.rule,
+      totalStages: vs.stages,
+      hostName: getMyName(),
+      guestName: vs.guestName || '상대방',
+    };
+    net.send('matchStart', payload);
+    startVsMatch(payload);
+  }
+
   // Update loop
   let pillTick = 0;
   function update(dt) {
@@ -771,18 +1446,17 @@
       stageBannerTimer = Math.max(0, stageBannerTimer - dt);
     }
 
-    // Always animate particles/popups gently if playing
     if (mode !== 'playing') return;
 
-    // Timers
+    // Effect timers
     let effectsChanged = false;
-    for (const key of ['wide', 'slow', 'pierce']) {
+    for (const key of ['wide', 'slow', 'pierce', 'shrink', 'speedUp']) {
       if (effects[key] > 0) {
         effects[key] = Math.max(0, effects[key] - dt);
         if (effects[key] === 0) {
           effectsChanged = true;
-          if (key === 'wide') paddle.targetW = BASE_PADDLE_W;
-          if (key === 'slow') balls.forEach(normalizeBallSpeed);
+          if (key === 'wide' || key === 'shrink') paddle.targetW = getTargetPaddleW();
+          if (key === 'slow' || key === 'speedUp') balls.forEach(normalizeBallSpeed);
         }
       }
     }
@@ -832,7 +1506,6 @@
       ball.trail.push({ x: ball.x, y: ball.y });
       if (ball.trail.length > 9) ball.trail.shift();
 
-      // Sub-stepping prevents tunneling on fast balls
       const steps = 2;
       const subDt = dt / steps;
       let fellOut = false;
@@ -841,7 +1514,6 @@
         ball.x += ball.vx * subDt;
         ball.y += ball.vy * subDt;
 
-        // Walls
         if (ball.x - ball.r < 0) {
           ball.x = ball.r;
           ball.vx = Math.abs(ball.vx);
@@ -857,7 +1529,6 @@
           sfx.wall();
         }
 
-        // Paddle collision
         if (
           ball.vy > 0 &&
           ball.y + ball.r >= PADDLE_Y &&
@@ -867,25 +1538,23 @@
         ) {
           ball.y = PADDLE_Y - ball.r;
           const hitRatio = clamp((ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2), -1, 1);
-          const maxAngle = Math.PI * 0.37; // ~66.6 deg
+          const maxAngle = Math.PI * 0.37;
           const angle = -Math.PI / 2 + hitRatio * maxAngle;
           const speed = getCurrentBallSpeed(ball);
           ball.vx = Math.cos(angle) * speed;
           ball.vy = Math.sin(angle) * speed;
           combo = 0;
+          lastAttackCombo = 0;
           sfx.paddle();
-          spawnParticles(ball.x, PADDLE_Y, '#38bdf8', 5);
+          spawnParticles(ball.x, PADDLE_Y, effects.shrink > 0 ? '#fb7185' : '#38bdf8', 5);
         }
 
-        // Brick collisions
         let hitOne = false;
         for (const brick of bricks) {
           if (!brick.alive) continue;
           if (handleBrickCollision(ball, brick)) {
             hitOne = true;
-            if (!(effects.pierce > 0 && brick.type !== 'steel')) {
-              break;
-            }
+            if (!(effects.pierce > 0 && brick.type !== 'steel')) break;
           }
         }
         if (hitOne) {
@@ -893,38 +1562,51 @@
           if (mode !== 'playing') return;
         }
 
-        // Bottom out
         if (ball.y - ball.r > WORLD_H + 12) {
           fellOut = true;
           break;
         }
       }
 
-      if (fellOut) {
-        balls.splice(i, 1);
-      }
+      if (fellOut) balls.splice(i, 1);
     }
 
-    // Lose life if all balls are gone
+    // Lose life
     if (balls.length === 0) {
       lives -= 1;
       combo = 0;
-      effects.wide = 0;
-      effects.slow = 0;
-      effects.pierce = 0;
-      paddle.targetW = BASE_PADDLE_W;
+      lastAttackCombo = 0;
+      resetEffects();
+      paddle.targetW = getTargetPaddleW();
       addShake(6, 0.2);
       sfx.loseLife();
       updateHUD();
 
       if (lives <= 0) {
+        if (sessionType === 'vs') {
+          sendStateSnapshot();
+          net.send('matchEnd', {
+            winnerIsSender: false,
+            reason: `${getMyName()}님의 생명이 모두 소진되었습니다.`,
+            senderScore: score,
+            senderStage: stage,
+          });
+          finishVsMatch({
+            didWin: false,
+            reason: '모든 생명을 잃었습니다. 다시 도전해 보세요!',
+          });
+          return;
+        }
+
         mode = 'gameOver';
+        btnVsOpen.hidden = true;
         sfx.gameOver();
         showOverlay({
           kicker: 'GAME OVER',
           title: '아쉽습니다!',
           desc: `${stage}판에서 모든 생명을 잃었습니다.<br>다시 도전해서 10판까지 깨보세요!`,
           primaryLabel: '다시 시작하기',
+          secondaryLabel: '메뉴로',
           showStats: true,
           showLegend: false,
         });
@@ -933,7 +1615,7 @@
       }
     }
 
-    // Falling power-ups
+    // Power-ups
     for (let i = powerups.length - 1; i >= 0; i--) {
       const p = powerups[i];
       p.y += p.vy * dt;
@@ -949,12 +1631,10 @@
         continue;
       }
 
-      if (p.y - p.r > WORLD_H + 20) {
-        powerups.splice(i, 1);
-      }
+      if (p.y - p.r > WORLD_H + 20) powerups.splice(i, 1);
     }
 
-    // Particles
+    // Particles & Popups
     for (let i = particles.length - 1; i >= 0; i--) {
       const pt = particles[i];
       pt.x += pt.vx * dt;
@@ -964,65 +1644,64 @@
       if (pt.life <= 0) particles.splice(i, 1);
     }
 
-    // Floating popups
     for (let i = popups.length - 1; i >= 0; i--) {
       const pp = popups[i];
       pp.y -= 38 * dt;
       pp.life -= dt;
       if (pp.life <= 0) popups.splice(i, 1);
     }
+
+    // Sync to opponent (~12Hz)
+    if (sessionType === 'vs' && vs.connected) {
+      vs.stateTimer += dt;
+      if (vs.stateTimer >= 0.08) {
+        vs.stateTimer = 0;
+        sendStateSnapshot();
+        if (vs.bricksDirty) sendBricksSnapshot();
+      }
+    }
   }
 
   // Rendering
-  function drawRoundedRect(x, y, w, h, r) {
+  function drawRoundedRect(targetCtx, x, y, w, h, r) {
     const rr = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + rr, y);
-    ctx.arcTo(x + w, y, x + w, y + h, rr);
-    ctx.arcTo(x + w, y + h, x, y + h, rr);
-    ctx.arcTo(x, y + h, x, y, rr);
-    ctx.arcTo(x, y, x + w, y, rr);
-    ctx.closePath();
+    targetCtx.beginPath();
+    targetCtx.moveTo(x + rr, y);
+    targetCtx.arcTo(x + w, y, x + w, y + h, rr);
+    targetCtx.arcTo(x + w, y + h, x, y + h, rr);
+    targetCtx.arcTo(x, y + h, x, y, rr);
+    targetCtx.arcTo(x, y, x + w, y, rr);
+    targetCtx.closePath();
   }
 
   function render() {
     ctx.save();
 
     if (shakeTime > 0) {
-      const sx = rand(-shakePower, shakePower);
-      const sy = rand(-shakePower, shakePower);
-      ctx.translate(sx, sy);
+      ctx.translate(rand(-shakePower, shakePower), rand(-shakePower, shakePower));
     }
 
-    // Background
     const bgGrad = ctx.createLinearGradient(0, 0, 0, WORLD_H);
     bgGrad.addColorStop(0, '#0f172a');
     bgGrad.addColorStop(1, '#090e1a');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
-    // Subtle background grid
+    // Subtle grid
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.045)';
     ctx.lineWidth = 1;
     for (let x = 40; x < WORLD_W; x += 40) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, WORLD_H);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_H); ctx.stroke();
     }
     for (let y = 40; y < WORLD_H; y += 40) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(WORLD_W, y);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WORLD_W, y); ctx.stroke();
     }
 
     // Bricks
     const timeSec = performance.now() / 1000;
     for (const b of bricks) {
       if (!b.alive) continue;
-
-      drawRoundedRect(b.x, b.y, b.w, b.h, 5);
+      drawRoundedRect(ctx, b.x, b.y, b.w, b.h, 5);
 
       if (b.type === 'steel') {
         const g = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
@@ -1035,7 +1714,6 @@
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        // Corner rivets
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(b.x + 4, b.y + 4, 2.5, 2.5);
         ctx.fillRect(b.x + b.w - 6.5, b.y + 4, 2.5, 2.5);
@@ -1059,15 +1737,13 @@
         }
         ctx.fill();
 
-        // Gloss highlight
         const shine = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h * 0.55);
         shine.addColorStop(0, 'rgba(255,255,255,0.34)');
         shine.addColorStop(1, 'rgba(255,255,255,0.0)');
-        drawRoundedRect(b.x + 1, b.y + 1, b.w - 2, b.h * 0.55, 4);
+        drawRoundedRect(ctx, b.x + 1, b.y + 1, b.w - 2, b.h * 0.55, 4);
         ctx.fillStyle = shine;
         ctx.fill();
 
-        // Damage crack lines
         if (b.hp < b.maxHp) {
           ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
           ctx.lineWidth = 1.6;
@@ -1083,7 +1759,6 @@
           ctx.stroke();
         }
 
-        // Item brick sparkle indicator
         if (b.hasItem) {
           const pulse = 0.55 + Math.sin(timeSec * 6 + b.x) * 0.45;
           ctx.save();
@@ -1094,7 +1769,7 @@
           ctx.fill();
           ctx.restore();
 
-          drawRoundedRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 4);
+          drawRoundedRect(ctx, b.x + 1, b.y + 1, b.w - 2, b.h - 2, 4);
           ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 + pulse * 0.4})`;
           ctx.lineWidth = 1.5;
           ctx.stroke();
@@ -1102,7 +1777,7 @@
       }
 
       if (b.flash > 0) {
-        drawRoundedRect(b.x, b.y, b.w, b.h, 5);
+        drawRoundedRect(ctx, b.x, b.y, b.w, b.h, 5);
         ctx.fillStyle = `rgba(255,255,255,${b.flash * 4})`;
         ctx.fill();
       }
@@ -1128,35 +1803,43 @@
 
     // Paddle
     ctx.save();
-    const paddleColor = effects.wide > 0 ? '#34d399' : '#38bdf8';
+    let paddleColor = '#38bdf8';
+    let paddleDark = '#0284c7';
+    if (effects.shrink > 0) {
+      paddleColor = '#fb7185';
+      paddleDark = '#be123c';
+    } else if (effects.wide > 0) {
+      paddleColor = '#34d399';
+      paddleDark = '#059669';
+    }
     ctx.shadowColor = paddleColor;
     ctx.shadowBlur = 14;
     const pGrad = ctx.createLinearGradient(paddle.x, PADDLE_Y, paddle.x, PADDLE_Y + PADDLE_H);
     pGrad.addColorStop(0, '#f8fafc');
     pGrad.addColorStop(0.35, paddleColor);
-    pGrad.addColorStop(1, effects.wide > 0 ? '#059669' : '#0284c7');
-    drawRoundedRect(paddle.x, PADDLE_Y, paddle.w, PADDLE_H, 7);
+    pGrad.addColorStop(1, paddleDark);
+    drawRoundedRect(ctx, paddle.x, PADDLE_Y, paddle.w, PADDLE_H, 7);
     ctx.fillStyle = pGrad;
     ctx.fill();
     ctx.restore();
 
-    // Balls + trails
+    // Balls
     for (const ball of balls) {
-      const ballColor = effects.pierce > 0 ? '#fb923c' : '#f8fafc';
+      const isFast = effects.speedUp > 0;
+      const ballColor = effects.pierce > 0 ? '#fb923c' : isFast ? '#fda4af' : '#f8fafc';
+      const trailRgb = effects.pierce > 0 ? '251, 146, 60' : isFast ? '251, 113, 133' : '56, 189, 248';
+
       for (let i = 0; i < ball.trail.length; i++) {
         const t = ball.trail[i];
         const ratio = (i + 1) / ball.trail.length;
-        ctx.fillStyle =
-          effects.pierce > 0
-            ? `rgba(251, 146, 60, ${ratio * 0.35})`
-            : `rgba(56, 189, 248, ${ratio * 0.28})`;
+        ctx.fillStyle = `rgba(${trailRgb}, ${ratio * 0.34})`;
         ctx.beginPath();
         ctx.arc(t.x, t.y, ball.r * (0.45 + ratio * 0.45), 0, Math.PI * 2);
         ctx.fill();
       }
 
       ctx.save();
-      ctx.shadowColor = effects.pierce > 0 ? '#fb923c' : '#7dd3fc';
+      ctx.shadowColor = `rgb(${trailRgb})`;
       ctx.shadowBlur = 14;
       ctx.fillStyle = ballColor;
       ctx.beginPath();
@@ -1165,7 +1848,6 @@
       ctx.restore();
     }
 
-    // Launch hint when ball is attached
     if (mode === 'playing' && balls.some((b) => b.attached)) {
       ctx.save();
       ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
@@ -1175,11 +1857,9 @@
       ctx.restore();
     }
 
-    // Stage banner flash
     if (mode === 'playing' && stageBannerTimer > 0) {
-      const alpha = Math.min(1, stageBannerTimer);
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = Math.min(1, stageBannerTimer);
       ctx.fillStyle = '#f8fafc';
       ctx.font = '800 28px "Pretendard", "Noto Sans KR", sans-serif';
       ctx.textAlign = 'center';
@@ -1189,7 +1869,6 @@
       ctx.restore();
     }
 
-    // Particles
     for (const pt of particles) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
@@ -1198,7 +1877,6 @@
       ctx.restore();
     }
 
-    // Popups
     for (const pp of popups) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, pp.life / pp.maxLife);
@@ -1212,6 +1890,70 @@
     ctx.restore();
   }
 
+  function renderOpponent() {
+    if (sessionType !== 'vs') return;
+    const s = 0.5; // 800x580 -> 400x290
+    oppCtx.fillStyle = '#0b1120';
+    oppCtx.fillRect(0, 0, 400, 290);
+
+    // Bricks
+    for (const b of vs.oppState.bricks) {
+      const [bx, by, hp, maxHp, isSteel, color, hasItem] = b;
+      const x = bx * s;
+      const y = by * s;
+      const w = BRICK_W * s;
+      const h = BRICK_H * s;
+      drawRoundedRect(oppCtx, x, y, w, h, 2.5);
+      if (isSteel) {
+        oppCtx.fillStyle = '#64748b';
+      } else if (maxHp === 3) {
+        oppCtx.fillStyle = hp >= 3 ? '#f59e0b' : hp === 2 ? '#fbbf24' : '#fde68a';
+      } else if (maxHp === 2) {
+        oppCtx.fillStyle = hp >= 2 ? '#cbd5e1' : '#64748b';
+      } else {
+        oppCtx.fillStyle = color || '#38bdf8';
+      }
+      oppCtx.fill();
+
+      if (hasItem && !isSteel) {
+        oppCtx.fillStyle = '#ffffff';
+        oppCtx.beginPath();
+        oppCtx.arc(x + w / 2, y + h / 2, 1.8, 0, Math.PI * 2);
+        oppCtx.fill();
+      }
+    }
+
+    // Paddle
+    const px = vs.oppState.paddleX * s;
+    const pw = vs.oppState.paddleW * s;
+    const py = PADDLE_Y * s;
+    const ph = PADDLE_H * s;
+    oppCtx.fillStyle = vs.oppState.shrink ? '#fb7185' : vs.oppState.wide ? '#34d399' : '#38bdf8';
+    drawRoundedRect(oppCtx, px, py, pw, ph, 3.5);
+    oppCtx.fill();
+
+    // Balls
+    oppCtx.fillStyle = vs.oppState.speedUp ? '#fda4af' : '#f8fafc';
+    for (const [bx, by] of vs.oppState.balls) {
+      oppCtx.beginPath();
+      oppCtx.arc(bx * s, by * s, BALL_R * s, 0, Math.PI * 2);
+      oppCtx.fill();
+    }
+
+    if (vs.oppState.dead) {
+      oppStatusBadge.textContent = '생명 소진';
+      oppStatusBadge.hidden = false;
+    } else if (vs.oppState.cleared) {
+      oppStatusBadge.textContent = '클리어!';
+      oppStatusBadge.hidden = false;
+    } else if (!vs.connected) {
+      oppStatusBadge.textContent = '연결 끊김';
+      oppStatusBadge.hidden = false;
+    } else {
+      oppStatusBadge.hidden = true;
+    }
+  }
+
   function loop(timestamp) {
     if (!lastTime) lastTime = timestamp;
     const dt = Math.min(0.033, (timestamp - lastTime) / 1000);
@@ -1219,6 +1961,7 @@
 
     update(dt);
     render();
+    renderOpponent();
     requestAnimationFrame(loop);
   }
 
@@ -1243,35 +1986,41 @@
   });
 
   window.addEventListener('keydown', (e) => {
+    const tag = document.activeElement?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA';
+    if (isTyping) return;
+
     if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
       keys.left = true;
     } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
       keys.right = true;
     } else if (e.code === 'Space') {
       e.preventDefault();
+      if (vs.lobbyOpen) return;
       if (mode === 'playing') {
         sfx.ensure();
         launchAttachedBalls();
       } else if (mode === 'title' || mode === 'gameOver' || mode === 'victory') {
-        startNewGame();
+        startSoloGame();
       } else if (mode === 'stageClear') {
         nextStage();
       } else if (mode === 'paused') {
         togglePause();
       }
     } else if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (vs.lobbyOpen) {
+        closeLobby();
+        return;
+      }
       togglePause();
-    } else if (e.code === 'KeyR' && mode === 'playing') {
+    } else if (e.code === 'KeyR' && mode === 'playing' && sessionType === 'solo') {
       rerollCurrentStage();
     }
   });
 
   window.addEventListener('keyup', (e) => {
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-      keys.left = false;
-    } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-      keys.right = false;
-    }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
   });
 
   window.addEventListener('blur', () => {
@@ -1279,10 +2028,32 @@
     keys.right = false;
   });
 
+  // Main Overlay Buttons
   btnPrimary.addEventListener('click', () => {
     sfx.ensure();
+    if (mode === 'vsResult') {
+      if (!vs.connected) {
+        openLobby();
+        return;
+      }
+      vs.myRematch = true;
+      net.send('rematch', {});
+      if (vs.oppRematch) {
+        if (net.isHost()) triggerHostMatchStart();
+        else {
+          btnPrimary.disabled = true;
+          btnPrimary.textContent = '시작 대기 중...';
+        }
+      } else {
+        btnPrimary.disabled = true;
+        btnPrimary.textContent = '상대 수락 대기 중...';
+        overlayDesc.innerHTML = '상대방에게 재대결을 요청했습니다!';
+      }
+      return;
+    }
+
     if (mode === 'title' || mode === 'gameOver' || mode === 'victory') {
-      startNewGame();
+      startSoloGame();
     } else if (mode === 'stageClear') {
       nextStage();
     } else if (mode === 'paused') {
@@ -1290,19 +2061,23 @@
     }
   });
 
+  btnVsOpen.addEventListener('click', () => {
+    sfx.ensure();
+    openLobby();
+  });
+
   btnSecondary.addEventListener('click', () => {
     sfx.ensure();
-    startNewGame();
+    if (mode === 'vsResult' || mode === 'gameOver' || mode === 'victory') {
+      goHome();
+    } else {
+      startSoloGame();
+    }
   });
 
-  btnPause.addEventListener('click', () => {
-    togglePause();
-  });
-
-  btnReroll.addEventListener('click', () => {
-    sfx.ensure();
-    rerollCurrentStage();
-  });
+  btnPause.addEventListener('click', () => togglePause());
+  btnReroll.addEventListener('click', () => { sfx.ensure(); rerollCurrentStage(); });
+  btnHome.addEventListener('click', () => goHome());
 
   btnSound.addEventListener('click', () => {
     sfx.muted = !sfx.muted;
@@ -1311,16 +2086,120 @@
     if (!sfx.muted) sfx.ensure();
   });
 
-  // Initial preview board behind title overlay
-  loadStage(1, { keepEffects: false });
-  showOverlay({
-    kicker: '10 STAGES · RANDOM BRICKS',
-    title: '브로큰 브릭',
-    desc: '총 10판, 판마다 랜덤으로 배치되는 벽돌을 모두 깨보세요!<br>마우스/터치 또는 방향키(← →)로 조작할 수 있어요.',
-    primaryLabel: '게임 시작',
-    showStats: false,
-    showLegend: true,
+  // Lobby Controls
+  btnLobbyClose.addEventListener('click', () => closeLobby());
+
+  ruleGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    vs.rule = btn.dataset.rule;
+    ruleGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
   });
+
+  stagesGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    vs.stages = Number(btn.dataset.stages);
+    stagesGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+
+  btnCreateRoom.addEventListener('click', async () => {
+    if (!net) return;
+    const myName = getMyName();
+    vs.hostName = myName;
+    vs.guestName = '';
+    btnCreateRoom.disabled = true;
+    setLobbyStatus('방을 생성하는 중...');
+
+    try {
+      await net.createRoom();
+      lobbyMain.hidden = true;
+      lobbyRoom.hidden = false;
+      refreshLobbyRoomView();
+      setLobbyStatus('상대방에게 코드나 초대 링크를 공유하세요!', 'ok');
+    } catch (err) {
+      setLobbyStatus(err.message, 'error');
+    } finally {
+      btnCreateRoom.disabled = false;
+    }
+  });
+
+  btnJoinRoom.addEventListener('click', async () => {
+    if (!net) return;
+    const code = netUtils.sanitizeCode(inputRoomCode.value);
+    if (code.length < 4) {
+      setLobbyStatus('방 코드 4자리를 입력해 주세요.', 'error');
+      return;
+    }
+    const myName = getMyName();
+    vs.guestName = myName;
+    btnJoinRoom.disabled = true;
+    setLobbyStatus(`방(${code})에 연결하는 중...`);
+
+    try {
+      await net.joinRoom(code);
+      lobbyMain.hidden = true;
+      lobbyRoom.hidden = false;
+      refreshLobbyRoomView();
+      setLobbyStatus('연결 완료! 방장이 게임을 시작하면 바로 출발합니다.', 'ok');
+    } catch (err) {
+      setLobbyStatus(err.message, 'error');
+    } finally {
+      btnJoinRoom.disabled = false;
+    }
+  });
+
+  inputRoomCode.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') btnJoinRoom.click();
+  });
+
+  btnCopyCode.addEventListener('click', async () => {
+    const code = net?.getCode();
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setLobbyStatus(`방 코드(${code})를 복사했습니다!`, 'ok');
+    } catch (_) {
+      setLobbyStatus(`방 코드: ${code}`, 'ok');
+    }
+  });
+
+  btnCopyLink.addEventListener('click', async () => {
+    const url = net?.getInviteUrl();
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setLobbyStatus('초대 링크를 복사했습니다! 카톡·디스코드로 보내세요.', 'ok');
+    } catch (_) {
+      setLobbyStatus('링크 복사 실패 — 주소창이나 방 코드를 공유해 주세요.', 'error');
+    }
+  });
+
+  btnStartMatch.addEventListener('click', () => {
+    sfx.ensure();
+    triggerHostMatchStart();
+  });
+
+  btnLeaveRoom.addEventListener('click', () => {
+    if (net) net.disconnect();
+    stopPingLoop();
+    vs.connected = false;
+    lobbyMain.hidden = false;
+    lobbyRoom.hidden = true;
+    setLobbyStatus('방을 나왔습니다.');
+  });
+
+  // Init
+  enterSoloLayout();
+  loadStage(1, { keepEffects: false });
+  showTitleOverlay();
+
+  // Auto-open lobby when visiting an invite link (?room=XXXX)
+  const urlRoom = new URLSearchParams(window.location.search).get('room');
+  if (urlRoom) {
+    openLobby(urlRoom);
+    setLobbyStatus(`초대 코드(${netUtils.sanitizeCode(urlRoom)})가 입력되었습니다. 입장하기를 눌러주세요!`, 'ok');
+  }
 
   requestAnimationFrame(loop);
 })();
