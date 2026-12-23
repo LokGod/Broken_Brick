@@ -18,6 +18,9 @@
   const PADDLE_H = 14;
   const BASE_PADDLE_W = 114;
   const BALL_R = 7.5;
+  const TIME_SPEED_INCREASE_INTERVAL = 15;
+  const TIME_SPEED_INCREASE_STEP = 0.05;
+  const MAX_TIME_SPEED_MULTIPLIER = 1.4;
 
   const MAX_SAFE_BRICK_BOTTOM = PADDLE_Y - 118;
 
@@ -75,15 +78,20 @@
   const hudBest = document.getElementById('hud-best');
   const hudModeItem = document.getElementById('hud-mode-item');
   const hudModeBadge = document.getElementById('hud-mode-badge');
+  const hudBallSpeed = document.getElementById('hud-ball-speed');
+  const hudPlayTime = document.getElementById('hud-play-time');
   const hudLives = document.getElementById('hud-lives');
   const stageDots = document.getElementById('stage-dots');
   const statusPills = document.getElementById('status-pills');
   const attackAlert = document.getElementById('attack-alert');
 
   const overlay = document.getElementById('overlay');
+  const overlayCard = document.getElementById('overlay-card');
   const overlayKicker = document.getElementById('overlay-kicker');
   const overlayTitle = document.getElementById('overlay-title');
   const overlayDesc = document.getElementById('overlay-desc');
+  const statusBallSpeed = document.getElementById('status-ball-speed');
+  const statusPlayTime = document.getElementById('status-play-time');
   const overlayStats = document.getElementById('overlay-stats');
   const overlayLegend = document.getElementById('overlay-legend');
   const btnPrimary = document.getElementById('btn-primary');
@@ -229,6 +237,7 @@
   let shakeTime = 0;
   let shakePower = 0;
   let stageBannerTimer = 0;
+  let playElapsed = 0;
   let alertTimer = null;
   let lastTime = 0;
   let lastAttackCombo = 0;
@@ -336,7 +345,12 @@
   }
 
   function getBaseBallSpeed(stageNum) {
-    return 335 + (stageNum - 1) * 19;
+    return 335 + (stageNum - 1) * 24;
+  }
+
+  function getTimeSpeedMultiplier() {
+    const steps = playElapsed / TIME_SPEED_INCREASE_INTERVAL;
+    return Math.min(1 + steps * TIME_SPEED_INCREASE_STEP, MAX_TIME_SPEED_MULTIPLIER);
   }
 
   function getTargetPaddleW() {
@@ -346,10 +360,10 @@
   }
 
   function getCurrentBallSpeed(ball) {
-    let mult = 1;
-    if (effects.speedUp > 0) mult = 1.28;
-    else if (effects.slow > 0) mult = 0.72;
-    return ball.speed * mult;
+    let effectMultiplier = 1;
+    if (effects.speedUp > 0) effectMultiplier = 1.28;
+    else if (effects.slow > 0) effectMultiplier = 0.72;
+    return ball.speed * getTimeSpeedMultiplier() * effectMultiplier;
   }
 
   // Seed-capable random symmetric brick layout generator
@@ -592,6 +606,7 @@
     stopPingLoop();
     enterSoloLayout();
 
+    playElapsed = 0;
     score = 0;
     lives = 3;
     paddle.x = WORLD_W / 2 - BASE_PADDLE_W / 2;
@@ -628,6 +643,7 @@
     enterVsLayout();
     startPingLoop();
 
+    playElapsed = 0;
     score = 0;
     lives = 3;
     paddle.x = WORLD_W / 2 - BASE_PADDLE_W / 2;
@@ -823,6 +839,7 @@
   function updateHUD() {
     hudStage.textContent = `${stage} / ${totalStages}`;
     hudScore.textContent = score.toLocaleString('ko-KR');
+    updateGameStatus();
 
     if (sessionType === 'vs') {
       const bestOpponentScore = getRoster()
@@ -874,6 +891,19 @@
     if (sessionType === 'vs') renderOpponentCards();
   }
 
+  function updateGameStatus() {
+    const ball = balls[0] || { speed: getBaseBallSpeed(stage) };
+    const speed = Math.round(getCurrentBallSpeed(ball));
+    const totalSeconds = Math.floor(playElapsed);
+    const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+    const seconds = String(totalSeconds % 60).padStart(2, '0');
+    const timeLabel = `${minutes}:${seconds}`;
+    statusBallSpeed.textContent = String(speed);
+    statusPlayTime.textContent = timeLabel;
+    hudBallSpeed.textContent = String(speed);
+    hudPlayTime.textContent = timeLabel;
+  }
+
   function showOverlay({
     kicker,
     title,
@@ -885,6 +915,9 @@
     showLegend = false,
     showVsBtn = false,
   }) {
+    updateGameStatus();
+    overlayCard.classList.toggle('pause-card', kicker === 'PAUSED');
+    overlay.classList.toggle('pause-overlay', kicker === 'PAUSED');
     overlayKicker.textContent = kicker;
     overlayTitle.textContent = title;
     overlayDesc.innerHTML = desc;
@@ -1676,6 +1709,9 @@
     }
 
     if (mode !== 'playing') return;
+
+    playElapsed += dt;
+    balls.forEach(normalizeBallSpeed);
 
     // Effect timers
     let effectsChanged = false;

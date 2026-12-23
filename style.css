@@ -95,6 +95,11 @@ html, body {
   color: var(--gold);
 }
 
+.hud-status-value {
+  font-size: 15px;
+  white-space: nowrap;
+}
+
 .hud-mode-badge {
   display: inline-flex;
   align-items: center;
@@ -517,6 +522,35 @@ html, body {
   line-height: 1.55;
   color: var(--text-muted);
   margin-bottom: 18px;
+}
+
+.game-status {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.game-status-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  text-align: center;
+}
+
+.game-status-item span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.game-status-item strong {
+  color: var(--accent);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
 }
 
 .overlay-stats {
@@ -981,9 +1015,30 @@ kbd {
   .hud {
     padding: 8px 10px;
     gap: 8px;
+    flex-wrap: wrap;
   }
 
-  .hud-group {
+  .hud-group:first-child {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    flex: 1 1 100%;
+    gap: 8px 6px;
+  }
+
+  .hud-group:first-child .hud-item {
+    min-width: 0;
+  }
+
+  .hud-right {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+
+  .hud-status-value {
+    font-size: 10px;
+  }
+
+  .hud-group:not(:first-child) {
     gap: 10px;
   }
 
@@ -992,13 +1047,21 @@ kbd {
   }
 
   .hud-value {
-    font-size: 15px;
+    font-size: 13px;
+  }
+
+  .hud-label {
+    font-size: 10px;
+  }
+
+  .hud-mode-badge {
+    font-size: 10px;
   }
 
   .icon-btn {
     width: 30px;
     height: 30px;
-    font-size: 13px;
+    font-size: 12px;
   }
 
   .bottom-bar {
@@ -1007,21 +1070,214 @@ kbd {
   }
 
   .controls-hint {
-    font-size: 11px;
+    font-size: 10px;
     white-space: normal;
     text-align: center;
+  }
+
+  kbd {
+    font-size: 10px;
   }
 
   .stage-dot {
     width: 14px;
   }
 
+  .overlay {
+    padding: 12px;
+  }
+
+  .overlay.pause-overlay {
+    padding: 4px;
+    overflow: hidden;
+  }
+
   .overlay-card {
-    padding: 20px 16px 16px;
+    padding: 16px 14px 14px;
+  }
+
+  .overlay-card.pause-card {
+    padding: 7px 12px;
+  }
+
+  .pause-card .overlay-kicker {
+    display: none;
+  }
+
+  .pause-card .overlay-title {
+    margin-bottom: 4px;
+    font-size: 18px;
+  }
+
+  .pause-card .overlay-desc {
+    margin-bottom: 7px;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+
+  .pause-card .game-status {
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+
+  .pause-card .game-status-item {
+    gap: 2px;
+    padding: 5px 8px;
+  }
+
+  .pause-card .game-status-item span {
+    font-size: 9px;
+  }
+
+  .pause-card .game-status-item strong {
+    font-size: 12px;
+  }
+
+  .pause-card .overlay-stats {
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 6px 8px;
+  }
+
+  .pause-card .stat-box {
+    min-width: 60px;
+  }
+
+  .pause-card .stat-box span {
+    font-size: 9px;
+  }
+
+  .pause-card .stat-box strong {
+    font-size: 13px;
+  }
+
+  .pause-card .overlay-buttons {
+    gap: 6px;
+  }
+
+  .pause-card .btn {
+    padding: 7px 12px;
+    font-size: 11px;
+  }
+
+  .overlay-kicker {
+    font-size: 10px;
   }
 
   .overlay-title {
-    font-size: 24px;
+    font-size: 21px;
+  }
+
+  .overlay-desc {
+    font-size: 12px;
+  }
+
+  .game-status-item {
+    padding: 8px;
+  }
+
+  .game-status-item span {
+    font-size: 10px;
+  }
+
+  .game-status-item strong {
+    font-size: 14px;
+  }
+
+  .overlay-stats {
+    gap: 14px;
+    padding: 10px;
+  }
+
+  .stat-box span {
+    font-size: 10px;
+  }
+
+  .stat-box strong {
+    font-size: 16px;
+  }
+
+  .btn {
+    padding: 9px 16px;
+    font-size: 12px;
+  }
+
+  .btn.small-btn {
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+
+  .legend {
+    gap: 10px;
+    font-size: 10px;
+  }
+
+  .attack-alert {
+    font-size: 12px;
+  }
+
+  .pill {
+    font-size: 10px;
+  }
+
+  .lobby-card {
+    padding: 16px 14px 12px;
+  }
+
+  .lobby-title {
+    font-size: 19px;
+  }
+
+  .lobby-field label,
+  .option-label,
+  .lobby-section-title,
+  .seg-btn {
+    font-size: 11px;
+  }
+
+  .lobby-field input,
+  .code-input {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .lobby-divider,
+  .room-code-label,
+  .lobby-rule-summary,
+  .lobby-status {
+    font-size: 10px;
+  }
+
+  .room-code-value {
+    font-size: 28px;
+  }
+
+  .player-role {
+    font-size: 9px;
+  }
+
+  .player-slot strong {
+    font-size: 12px;
+  }
+
+  .lobby-note {
+    font-size: 10px;
+  }
+
+  .opponent-card-name {
+    font-size: 10px;
+  }
+
+  .opponent-card .opp-stat span {
+    font-size: 9px;
+  }
+
+  .opponent-card .opp-stat strong {
+    font-size: 10px;
+  }
+
+  .opponent-card .opp-badge {
+    font-size: 10px;
   }
 
   .opp-stats {
