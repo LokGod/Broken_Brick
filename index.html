@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>브로큰 브릭 - 10스테이지 벽돌 깨기</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="hud">
+      <div class="hud-group">
+        <div class="hud-item">
+          <span class="hud-label">스테이지</span>
+          <span class="hud-value" id="hud-stage">1 / 10</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">점수</span>
+          <span class="hud-value" id="hud-score">0</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">최고</span>
+          <span class="hud-value accent" id="hud-best">0</span>
+        </div>
+      </div>
+
+      <div class="hud-group hud-right">
+        <div class="hud-item lives-item">
+          <span class="hud-label">생명</span>
+          <div class="lives-icons" id="hud-lives" aria-label="남은 생명"></div>
+        </div>
+        <div class="hud-actions">
+          <button class="icon-btn" id="btn-reroll" title="현재 판 벽돌 랜덤 재배치" aria-label="현재 판 벽돌 랜덤 재배치">
+            ↻
+          </button>
+          <button class="icon-btn" id="btn-sound" title="소리 켜기/끄기" aria-label="소리 켜기/끄기">
+            🔊
+          </button>
+          <button class="icon-btn" id="btn-pause" title="일시정지 (P / Esc)" aria-label="일시정지">
+            ⏸
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <div class="board-frame">
+        <canvas id="gameCanvas" width="800" height="580"></canvas>
+
+        <div class="status-pills" id="status-pills" aria-live="polite"></div>
+
+        <div class="overlay" id="overlay">
+          <div class="overlay-card" id="overlay-card">
+            <p class="overlay-kicker" id="overlay-kicker">BRICK BREAKER</p>
+            <h1 class="overlay-title" id="overlay-title">브로큰 브릭</h1>
+            <p class="overlay-desc" id="overlay-desc">
+              총 10판, 판마다 랜덤으로 배치되는 벽돌을 모두 깨보세요!<br>
+              마우스/터치 또는 방향키(← →)로 패들을 움직일 수 있어요.
+            </p>
+            <div class="overlay-stats" id="overlay-stats" hidden></div>
+            <div class="overlay-buttons" id="overlay-buttons">
+              <button class="btn primary" id="btn-primary">게임 시작</button>
+              <button class="btn secondary" id="btn-secondary" hidden>처음부터 다시</button>
+            </div>
+            <div class="legend" id="overlay-legend">
+              <span><i class="dot dot-hp2"></i>2회</span>
+              <span><i class="dot dot-hp3"></i>3회</span>
+              <span><i class="dot dot-item"></i>아이템</span>
+              <span><i class="dot dot-steel"></i>강철</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="bottom-bar">
+        <div class="progress-wrap">
+          <div class="stage-dots" id="stage-dots" aria-label="스테이지 진행 상황"></div>
+        </div>
+        <div class="controls-hint">
+          <kbd>←</kbd><kbd>→</kbd> / <kbd>A</kbd><kbd>D</kbd> / 마우스 이동 · <kbd>Space</kbd> / 클릭 발사 · <kbd>P</kbd> 일시정지
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
