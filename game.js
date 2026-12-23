@@ -1492,9 +1492,11 @@
       if (b.flash > 0) b.flash = Math.max(0, b.flash - dt);
     }
 
-    // Balls
+    // Balls (snapshot stage so transitioning mid-loop stops iterating stale balls/bricks)
+    const stageBeforeBalls = stage;
     for (let i = balls.length - 1; i >= 0; i--) {
       const ball = balls[i];
+      if (!ball) continue;
 
       if (ball.attached) {
         ball.x = paddle.x + paddle.w / 2;
@@ -1559,7 +1561,7 @@
         }
         if (hitOne) {
           checkStageClear();
-          if (mode !== 'playing') return;
+          if (mode !== 'playing' || stage !== stageBeforeBalls) return;
         }
 
         if (ball.y - ball.r > WORLD_H + 12) {
@@ -1959,9 +1961,13 @@
     const dt = Math.min(0.033, (timestamp - lastTime) / 1000);
     lastTime = timestamp;
 
-    update(dt);
-    render();
-    renderOpponent();
+    try {
+      update(dt);
+      render();
+      renderOpponent();
+    } catch (err) {
+      console.error('[Broken Brick loop error]', err);
+    }
     requestAnimationFrame(loop);
   }
 
