@@ -32,18 +32,23 @@
   }
 
   /**
-   * Decoupled transport layer (currently WebRTC via PeerJS).
-   * Exposes a minimal event/message interface so swapping to a
+   * Decoupled transport layer (WebRTC via PeerJS, Star Topology).
+   * - Host maintains up to `maxPeers` (3) guest connections (total 4 players).
+   * - Guest maintains 1 connection to Host.
+   * Exposes a minimal message/event interface so swapping to a
    * WebSocket relay server later only requires replacing this file.
    */
   class NetTransport {
-    constructor() {
+    constructor({ maxPlayers = 4 } = {}) {
+      this.maxPlayers = maxPlayers;
+      this.maxPeers = Math.max(1, maxPlayers - 1);
       this.peer = null;
-      this.conn = null;
+      this.conns = new Map(); // peerId -> DataConnection (host: many, guest: single host conn)
+      this.pendingPeers = new Set();
       this.role = null; // 'host' | 'guest' | null
       this.code = null;
+      this.hostPeerId = null;
       this.listeners = new Map();
-      this.connected = false;
       this.destroyed = false;
     }
 
@@ -76,7 +81,26 @@
     }
 
     isConnected() {
-      return Boolean(this.connected && this.conn && this.conn.open);
+      for (const conn of this.conns.values()) {
+        if (conn && conn.open) return true;
+      }
+      return false;
+    }
+
+    getPeerCount() {
+      let count = 0;
+      for (const conn of this.conns.values()) {
+        if (conn && conn.open) count += 1;
+      }
+      return count;
+    }
+
+    getPeerIds() {
+      const list = [];
+      for (const [id, conn] of this.conns.entries()) {
+        if (conn && conn.open) list.push(id);
+      }
+      return list;
     }
 
     getCode() {
@@ -95,31 +119,48 @@
     }
 
     _bindConnection(conn) {
-      if (this.conn && this.conn !== conn) {
-        try {
-          this.conn.close();
-        } catch (_) {}
+      const peerId = conn.peer;
+
+      // Replace stale connection with same peerId if any
+      const prev = this.conns.get(peerId);
+      if (prev && prev !== conn) {
+        try { prev.close(); } catch (_) {}
       }
-      this.conn = conn;
+      this.conns.set(peerId, conn);
+
+      let opened = false;
 
       conn.on('open', () => {
-        this.connected = true;
+        opened = true;
         this.emit('status', 'connected');
-        this.emit('open', { role: this.role, code: this.code });
+        this.emit('open', {
+          role: this.role,
+          code: this.code,
+          peerId,
+          count: this.getPeerCount(),
+        });
       });
 
       conn.on('data', (raw) => {
         if (!raw || typeof raw !== 'object' || !raw.type) return;
-        this.emit('message', raw);
+        this.emit('message', {
+          type: raw.type,
+          payload: raw.payload || {},
+          from: peerId,
+          ts: raw.ts || Date.now(),
+        });
       });
 
       conn.on('close', () => {
-        const wasConnected = this.connected;
-        this.connected = false;
-        this.conn = null;
-        if (wasConnected) {
-          this.emit('status', 'closed');
-          this.emit('close', { reason: 'opponent_left' });
+        if (this.conns.get(peerId) !== conn) return;
+        this.conns.delete(peerId);
+        if (opened) {
+          this.emit('status', this.isConnected() ? 'connected' : 'closed');
+          this.emit('close', {
+            reason: this.isHost() ? 'guest_left' : 'host_left',
+            peerId,
+            count: this.getPeerCount(),
+          });
         }
       });
 
@@ -127,6 +168,7 @@
         this.emit('error', {
           code: err?.type || 'conn_error',
           message: '연결 중 오류가 발생했습니다. 네트워크 상태를 확인해 주세요.',
+          peerId,
           raw: err,
         });
       });
@@ -170,19 +212,29 @@
           settled = true;
           clearTimeout(timer);
           this.code = code;
+          this.hostPeerId = peerId;
           this.emit('status', 'waiting');
           resolve({ code, inviteUrl: buildInviteUrl(code) });
         });
 
         peer.on('connection', (conn) => {
-          // Only allow one opponent at a time
-          if (this.isConnected()) {
+          // Enforce maxPlayers (host + maxPeers guests)
+          if (this.getPeerCount() + this.pendingPeers.size >= this.maxPeers) {
             conn.on('open', () => {
-              conn.send({ type: 'roomFull', payload: {} });
-              setTimeout(() => conn.close(), 120);
+              try {
+                conn.send({ type: 'roomFull', payload: { maxPlayers: this.maxPlayers } });
+              } catch (_) {}
+              setTimeout(() => {
+                try { conn.close(); } catch (_) {}
+              }, 140);
             });
             return;
           }
+          this.pendingPeers.add(conn.peer);
+          const releasePending = () => this.pendingPeers.delete(conn.peer);
+          conn.on('open', releasePending);
+          conn.on('close', releasePending);
+          conn.on('error', releasePending);
           this._bindConnection(conn);
         });
 
@@ -252,6 +304,7 @@
 
         peer.on('open', () => {
           const targetId = `${PEER_PREFIX}${code}`;
+          this.hostPeerId = targetId;
           const conn = peer.connect(targetId, { reliable: true, serialization: 'json' });
           this._bindConnection(conn);
 
@@ -259,7 +312,7 @@
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            resolve({ code });
+            resolve({ code, peerId: targetId });
           });
 
           conn.on('error', () => {
@@ -291,26 +344,51 @@
       });
     }
 
-    send(type, payload = {}) {
-      if (!this.isConnected()) return false;
+    sendTo(peerId, type, payload = {}) {
+      const conn = this.conns.get(peerId);
+      if (!conn || !conn.open) return false;
       try {
-        this.conn.send({ type, payload, ts: Date.now() });
+        conn.send({ type, payload, ts: Date.now() });
         return true;
       } catch (err) {
-        console.warn('[NetTransport] send failed:', err);
+        console.warn('[NetTransport] sendTo failed:', err);
         return false;
       }
     }
 
+    broadcast(type, payload = {}, excludePeerId = null) {
+      let sent = 0;
+      for (const [peerId, conn] of this.conns.entries()) {
+        if (peerId === excludePeerId) continue;
+        if (!conn || !conn.open) continue;
+        try {
+          conn.send({ type, payload, ts: Date.now() });
+          sent += 1;
+        } catch (err) {
+          console.warn('[NetTransport] broadcast failed:', err);
+        }
+      }
+      return sent;
+    }
+
+    // Guest sends to host; Host broadcasts to all guests.
+    send(type, payload = {}) {
+      if (this.isHost()) {
+        return this.broadcast(type, payload) > 0;
+      }
+      return this.sendTo(this.hostPeerId, type, payload);
+    }
+
     disconnect({ silent = false } = {}) {
       this.destroyed = true;
-      const wasConnected = this.connected;
-      this.connected = false;
+      const hadConns = this.isConnected();
 
-      if (this.conn) {
-        try { this.conn.close(); } catch (_) {}
-        this.conn = null;
+      for (const conn of this.conns.values()) {
+        try { conn.close(); } catch (_) {}
       }
+      this.conns.clear();
+      this.pendingPeers.clear();
+
       if (this.peer) {
         try { this.peer.destroy(); } catch (_) {}
         this.peer = null;
@@ -318,10 +396,11 @@
 
       this.role = null;
       this.code = null;
+      this.hostPeerId = null;
 
-      if (!silent && wasConnected) {
+      if (!silent && hadConns) {
         this.emit('status', 'closed');
-        this.emit('close', { reason: 'local_disconnect' });
+        this.emit('close', { reason: 'local_disconnect', count: 0 });
       }
     }
   }

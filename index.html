@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>브로큰 브릭 - 10스테이지 &amp; 2인 대전 벽돌 깨기</title>
+  <title>브로큰 브릭 - 10스테이지 &amp; 2~4인 대전 벽돌 깨기</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -70,7 +70,7 @@
               <div class="overlay-stats" id="overlay-stats" hidden></div>
               <div class="overlay-buttons" id="overlay-buttons">
                 <button class="btn primary" id="btn-primary">혼자 시작</button>
-                <button class="btn accent-btn" id="btn-vs-open">2인 대전 (온라인)</button>
+                <button class="btn accent-btn" id="btn-vs-open">2~4인 대전 (온라인)</button>
                 <button class="btn secondary" id="btn-secondary" hidden>처음부터 다시</button>
               </div>
               <div class="legend" id="overlay-legend">
@@ -82,13 +82,13 @@
             </div>
           </div>
 
-          <!-- 2P Online Lobby Overlay -->
+          <!-- 2-4P Online Lobby Overlay -->
           <div class="overlay hidden" id="lobby-overlay">
             <div class="overlay-card lobby-card">
               <div class="lobby-header">
                 <div>
-                  <p class="overlay-kicker">ONLINE 2P · WEBRTC P2P</p>
-                  <h2 class="lobby-title">2인 온라인 대전</h2>
+                  <p class="overlay-kicker">ONLINE 2-4P · WEBRTC P2P</p>
+                      <h2 class="lobby-title">2~4인 온라인 대전</h2>
                 </div>
                 <button class="icon-btn" id="btn-lobby-close" title="닫기" aria-label="로비 닫기">✕</button>
               </div>
@@ -144,17 +144,7 @@
                   </div>
                 </div>
 
-                <div class="players-box">
-                  <div class="player-slot">
-                    <span class="player-role">방장</span>
-                    <strong id="slot-host-name">나</strong>
-                  </div>
-                  <span class="vs-badge">VS</span>
-                  <div class="player-slot">
-                    <span class="player-role">상대</span>
-                    <strong id="slot-guest-name" class="waiting-text">대기 중...</strong>
-                  </div>
-                </div>
+                <div class="players-box" id="lobby-players" aria-live="polite"></div>
 
                 <div class="lobby-rule-summary" id="lobby-rule-summary"></div>
 
@@ -166,49 +156,15 @@
 
               <p class="lobby-status" id="lobby-status" aria-live="polite"></p>
               <p class="lobby-note">
-                배틀 모드에서는 <strong>5콤보</strong> 또는 <strong>아이템 벽돌</strong> 파괴 시 상대에게 방해 공격(벽돌 +1줄 / 패들 축소 / 공 가속)을 보냅니다.
+                배틀 모드에서는 <strong>5콤보</strong> 또는 <strong>아이템 벽돌</strong> 파괴 시 다른 참가자에게 방해 공격(벽돌 +1줄 / 패들 축소 / 공 가속)을 보냅니다.
               </p>
             </div>
           </div>
         </div>
 
-        <!-- Opponent Live Board (Shown in 2P mode only) -->
+        <!-- Opponent Live Boards -->
         <aside class="opponent-panel" id="opponent-panel" hidden>
-          <div class="opp-header">
-            <div class="opp-name-wrap">
-              <span class="conn-dot" id="opp-conn-dot"></span>
-              <strong id="opp-name">상대방</strong>
-            </div>
-            <span class="opp-ping" id="opp-ping">-- ms</span>
-          </div>
-
-          <div class="opp-canvas-wrap">
-            <canvas id="opponentCanvas" width="400" height="290"></canvas>
-            <div class="opp-badge" id="opp-status-badge" hidden></div>
-          </div>
-
-          <div class="opp-stats">
-            <div class="opp-stat">
-              <span>스테이지</span>
-              <strong id="opp-stage">1 / 3</strong>
-            </div>
-            <div class="opp-stat">
-              <span>남은 벽돌</span>
-              <strong id="opp-bricks">0</strong>
-            </div>
-            <div class="opp-stat">
-              <span>점수</span>
-              <strong id="opp-score">0</strong>
-            </div>
-            <div class="opp-stat">
-              <span>생명</span>
-              <strong id="opp-lives">♥♥♥</strong>
-            </div>
-          </div>
-
-          <div class="opp-rule-tip" id="opp-rule-tip">
-            같은 랜덤 배치 레이스!
-          </div>
+          <div class="opponent-list" id="opponent-list"></div>
         </aside>
       </div>
 

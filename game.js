@@ -68,8 +68,6 @@
   const app = document.getElementById('app');
   const canvas = document.getElementById('gameCanvas');
   const ctx = canvas.getContext('2d');
-  const oppCanvas = document.getElementById('opponentCanvas');
-  const oppCtx = oppCanvas.getContext('2d');
 
   const hudStage = document.getElementById('hud-stage');
   const hudScore = document.getElementById('hud-score');
@@ -111,8 +109,7 @@
   const roomCodeDisplay = document.getElementById('room-code-display');
   const btnCopyCode = document.getElementById('btn-copy-code');
   const btnCopyLink = document.getElementById('btn-copy-link');
-  const slotHostName = document.getElementById('slot-host-name');
-  const slotGuestName = document.getElementById('slot-guest-name');
+  const lobbyPlayers = document.getElementById('lobby-players');
   const lobbyRuleSummary = document.getElementById('lobby-rule-summary');
   const btnStartMatch = document.getElementById('btn-start-match');
   const btnLeaveRoom = document.getElementById('btn-leave-room');
@@ -120,15 +117,8 @@
 
   // Opponent Panel DOM
   const opponentPanel = document.getElementById('opponent-panel');
-  const oppConnDot = document.getElementById('opp-conn-dot');
-  const oppNameEl = document.getElementById('opp-name');
-  const oppPingEl = document.getElementById('opp-ping');
-  const oppStageEl = document.getElementById('opp-stage');
-  const oppBricksEl = document.getElementById('opp-bricks');
-  const oppScoreEl = document.getElementById('opp-score');
-  const oppLivesEl = document.getElementById('opp-lives');
-  const oppStatusBadge = document.getElementById('opp-status-badge');
-  const oppRuleTip = document.getElementById('opp-rule-tip');
+  const opponentList = document.getElementById('opponent-list');
+  const opponentCards = new Map();
 
   // HiDPI setup
   function resizeCanvas() {
@@ -137,9 +127,11 @@
     canvas.height = WORLD_H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    oppCanvas.width = 400 * dpr;
-    oppCanvas.height = 290 * dpr;
-    oppCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const card of opponentCards.values()) {
+      card.canvas.width = 400 * dpr;
+      card.canvas.height = 290 * dpr;
+      card.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
   }
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
@@ -262,16 +254,16 @@
   let pointerActive = false;
   let pointerX = WORLD_W / 2;
 
-  // 2P Online State
+  // Online Multiplayer State
   const vs = {
     lobbyOpen: false,
     rule: 'race', // 'race' | 'battle'
     stages: 3,
     matchSeed: 1,
     myName: localStorage.getItem(NICK_KEY) || '',
-    oppName: '상대방',
     hostName: '방장',
-    guestName: '',
+    playerId: 'host',
+    players: new Map(),
     connected: false,
     matchActive: false,
     pingMs: null,
@@ -279,8 +271,11 @@
     stateTimer: 0,
     bricksDirty: false,
     myRematch: false,
-    oppRematch: false,
-    oppState: {
+    rematchPlayers: new Set(),
+  };
+
+  function createPlayerState() {
+    return {
       stage: 1,
       score: 0,
       lives: 3,
@@ -294,8 +289,9 @@
       shrink: false,
       speedUp: false,
       wide: false,
-    },
-  };
+      connected: true,
+    };
+  }
 
   if (vs.myName) {
     inputNickname.value = vs.myName;
@@ -579,24 +575,21 @@
     hudModeBadge.textContent = getRuleLabel(vs.rule);
     hudModeBadge.classList.toggle('battle', vs.rule === 'battle');
     hudBestLabel.textContent = '상대';
-    hudBest.textContent = String(vs.oppState.score.toLocaleString('ko-KR'));
+    hudBest.textContent = String(getRoster()
+      .filter((player) => player.id !== vs.playerId)
+      .reduce((best, player) => Math.max(best, player.state.score), 0)
+      .toLocaleString('ko-KR'));
     btnReroll.disabled = true;
     btnPause.disabled = true;
-    oppNameEl.textContent = vs.oppName;
-    oppConnDot.classList.toggle('off', !vs.connected);
-    oppRuleTip.textContent =
-      vs.rule === 'battle'
-        ? '배틀 모드: 5콤보 · 아이템 벽돌 파괴 시 상대 방해!'
-        : '레이스 모드: 같은 랜덤 배치를 먼저 클리어하세요!';
+    renderOpponentCards();
   }
 
   function startSoloGame() {
     closeLobby();
-    if (net && net.isConnected()) {
-      net.disconnect();
-    }
-    stopPingLoop();
+    const shouldDisconnect = vs.matchActive || (net && net.isConnected());
     vs.matchActive = false;
+    if (shouldDisconnect && net) net.disconnect();
+    stopPingLoop();
     enterSoloLayout();
 
     score = 0;
@@ -609,35 +602,29 @@
   }
 
   function startVsMatch(payload) {
+    if (Array.isArray(payload.players)) {
+      vs.players = new Map(payload.players.map((player) => [
+        player.id,
+        { id: player.id, name: player.name, state: createPlayerState() },
+      ]));
+    }
+    if (!net.isHost() && payload.playerId) vs.playerId = payload.playerId;
+    if (!vs.players.has(vs.playerId)) {
+      vs.players.set(vs.playerId, { id: vs.playerId, name: getMyName(), state: createPlayerState() });
+    }
     closeLobby();
     vs.matchSeed = payload.matchSeed;
     vs.rule = payload.rule;
     vs.stages = payload.totalStages;
     vs.hostName = payload.hostName || vs.hostName;
-    vs.guestName = payload.guestName || vs.guestName;
-    vs.oppName = net.isHost() ? vs.guestName : vs.hostName;
     vs.matchActive = true;
     vs.myRematch = false;
-    vs.oppRematch = false;
+    vs.rematchPlayers.clear();
     vs.stateTimer = 0;
-
-    vs.oppState = {
-      stage: 1,
-      score: 0,
-      lives: 3,
-      bricksLeft: 0,
-      paddleX: WORLD_W / 2 - BASE_PADDLE_W / 2,
-      paddleW: BASE_PADDLE_W,
-      balls: [],
-      bricks: [],
-      dead: false,
-      cleared: false,
-      shrink: false,
-      speedUp: false,
-      wide: false,
-    };
-
-    oppStatusBadge.hidden = true;
+    for (const player of vs.players.values()) {
+      player.state = createPlayerState();
+    }
+    renderOpponentCards();
     enterVsLayout();
     startPingLoop();
 
@@ -656,11 +643,10 @@
   }
 
   function goHome() {
-    if (vs.matchActive || (net && net.isConnected())) {
-      net.disconnect();
-    }
-    stopPingLoop();
+    const shouldDisconnect = vs.matchActive || (net && net.isConnected());
     vs.matchActive = false;
+    if (shouldDisconnect && net) net.disconnect();
+    stopPingLoop();
     vs.connected = false;
     closeLobby();
     enterSoloLayout();
@@ -674,7 +660,7 @@
   function showTitleOverlay() {
     btnVsOpen.hidden = false;
     showOverlay({
-      kicker: '10 STAGES & ONLINE 2P',
+      kicker: '10 STAGES & ONLINE 2-4P',
       title: '브로큰 브릭',
       desc: '총 10판, 판마다 랜덤으로 배치되는 벽돌을 모두 깨보세요!<br>혼자 즐기거나, 초대 링크로 가족·친구와 실시간 대전할 수 있어요.',
       primaryLabel: '혼자 시작',
@@ -755,7 +741,7 @@
     const attack = ATTACK_TYPES[randInt(0, ATTACK_TYPES.length - 1)];
     net.send('attack', { kind: attack.kind, label: attack.label, from: getMyName() });
     sfx.attackSend();
-    showAttackAlert(`⚔ ${reasonText} → 상대 ${attack.label}!`, true, 1600);
+    showAttackAlert(`⚔ ${reasonText} → 다른 참가자 ${attack.label}!`, true, 1600);
     addPopup(WORLD_W / 2, WORLD_H * 0.36, `공격 전송: ${attack.label}!`, '#38bdf8', 18);
   }
 
@@ -839,7 +825,10 @@
     hudScore.textContent = score.toLocaleString('ko-KR');
 
     if (sessionType === 'vs') {
-      hudBest.textContent = vs.oppState.score.toLocaleString('ko-KR');
+      const bestOpponentScore = getRoster()
+        .filter((player) => player.id !== vs.playerId)
+        .reduce((best, player) => Math.max(best, player.state.score), 0);
+      hudBest.textContent = bestOpponentScore.toLocaleString('ko-KR');
     } else {
       hudBest.textContent = bestScore.toLocaleString('ko-KR');
     }
@@ -882,16 +871,7 @@
       }
     }
 
-    // Update opponent panel stats
-    if (sessionType === 'vs') {
-      oppStageEl.textContent = `${vs.oppState.stage} / ${totalStages}`;
-      oppBricksEl.textContent = String(vs.oppState.bricksLeft);
-      oppScoreEl.textContent = vs.oppState.score.toLocaleString('ko-KR');
-      const liveCnt = Math.max(0, vs.oppState.lives);
-      oppLivesEl.textContent = liveCnt > 0 ? '♥'.repeat(Math.min(5, liveCnt)) : '탈락';
-      oppPingEl.textContent = vs.pingMs !== null ? `${vs.pingMs} ms` : '-- ms';
-      oppConnDot.classList.toggle('off', !vs.connected);
-    }
+    if (sessionType === 'vs') renderOpponentCards();
   }
 
   function showOverlay({
@@ -947,16 +927,137 @@
     lobbyStatus.className = 'lobby-status' + (type ? ` ${type}` : '');
   }
 
+  function createOpponentCard(player) {
+    const root = document.createElement('section');
+    root.className = 'opponent-card';
+
+    const header = document.createElement('div');
+    header.className = 'opponent-card-header';
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'opponent-card-name';
+    const dot = document.createElement('span');
+    dot.className = 'conn-dot';
+    const name = document.createElement('strong');
+    name.textContent = player.name;
+    nameWrap.append(dot, name);
+    const ping = document.createElement('span');
+    ping.className = 'opp-ping';
+    ping.textContent = '-- ms';
+    header.append(nameWrap, ping);
+
+    const canvasWrap = document.createElement('div');
+    canvasWrap.className = 'opp-canvas-wrap';
+    const cardCanvas = document.createElement('canvas');
+    cardCanvas.width = 400;
+    cardCanvas.height = 290;
+    const badge = document.createElement('div');
+    badge.className = 'opp-badge';
+    badge.hidden = true;
+    canvasWrap.append(cardCanvas, badge);
+
+    const stats = document.createElement('div');
+    stats.className = 'opp-stats';
+    const values = {};
+    for (const [key, label] of [['stage', '스테이지'], ['bricks', '남은 벽돌'], ['score', '점수'], ['lives', '생명']]) {
+      const stat = document.createElement('div');
+      stat.className = 'opp-stat';
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      const value = document.createElement('strong');
+      stat.append(caption, value);
+      stats.appendChild(stat);
+      values[key] = value;
+    }
+
+    root.append(header, canvasWrap, stats);
+    const card = {
+      root,
+      dot,
+      name,
+      ping,
+      canvas: cardCanvas,
+      ctx: cardCanvas.getContext('2d'),
+      badge,
+      values,
+    };
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    card.canvas.width = 400 * dpr;
+    card.canvas.height = 290 * dpr;
+    card.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return card;
+  }
+
+  function getRoster() {
+    return Array.from(vs.players.values()).sort((a, b) => {
+      if (a.id === 'host') return -1;
+      if (b.id === 'host') return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  function renderOpponentCards() {
+    const opponents = getRoster().filter((player) => player.id !== vs.playerId);
+    const ids = new Set(opponents.map((player) => player.id));
+    for (const [id, card] of opponentCards) {
+      if (!ids.has(id)) {
+        card.root.remove();
+        opponentCards.delete(id);
+      }
+    }
+    for (const player of opponents) {
+      let card = opponentCards.get(player.id);
+      if (!card) {
+        card = createOpponentCard(player);
+        opponentCards.set(player.id, card);
+        opponentList.appendChild(card.root);
+      }
+      card.name.textContent = player.name;
+      card.dot.classList.toggle('off', !player.state.connected);
+      card.values.stage.textContent = `${player.state.stage} / ${totalStages}`;
+      card.values.bricks.textContent = String(player.state.bricksLeft);
+      card.values.score.textContent = player.state.score.toLocaleString('ko-KR');
+      card.values.lives.textContent = player.state.lives > 0
+        ? '♥'.repeat(Math.min(5, player.state.lives))
+        : '탈락';
+      card.badge.hidden = true;
+      if (player.state.dead) {
+        card.badge.textContent = '생명 소진';
+        card.badge.hidden = false;
+      } else if (player.state.cleared) {
+        card.badge.textContent = '클리어!';
+        card.badge.hidden = false;
+      } else if (!player.state.connected) {
+        card.badge.textContent = '연결 끊김';
+        card.badge.hidden = false;
+      }
+    }
+  }
+
   function refreshLobbyRoomView() {
     const code = net ? net.getCode() : '';
     roomCodeDisplay.textContent = code || '----';
-    slotHostName.textContent = vs.hostName || '방장';
-    slotGuestName.textContent = vs.connected ? vs.guestName || '참가자' : '대기 중...';
-    slotGuestName.classList.toggle('waiting-text', !vs.connected);
+    lobbyPlayers.replaceChildren();
+    const roster = getRoster();
+    for (let i = 0; i < Math.max(2, roster.length); i++) {
+      const player = roster[i];
+      const slot = document.createElement('div');
+      slot.className = 'player-slot';
+      const role = document.createElement('span');
+      role.className = 'player-role';
+      role.textContent = player ? (player.id === 'host' ? '방장' : `참가자 ${i}`) : '참가 대기';
+      const name = document.createElement('strong');
+      name.textContent = player ? player.name : '초대 링크 공유';
+      if (!player) name.className = 'waiting-text';
+      slot.append(role, name);
+      lobbyPlayers.appendChild(slot);
+    }
     lobbyRuleSummary.textContent = `규칙: ${getRuleLabel(vs.rule)} · 총 ${vs.stages}판 (동일 랜덤 시드)`;
 
     const isHost = net && net.isHost();
-    btnStartMatch.hidden = !(isHost && vs.connected);
+    const playerCount = roster.length;
+    btnStartMatch.hidden = !isHost;
+    btnStartMatch.disabled = playerCount < 2;
+    btnStartMatch.textContent = playerCount < 2 ? '참가자를 기다리는 중...' : `대전 시작하기 (${playerCount}명)`;
   }
 
   function openLobby(prefillCode = '') {
@@ -1158,32 +1259,101 @@
     return true;
   }
 
-  function finishVsMatch({ didWin, reason, oppScore = vs.oppState.score, oppStage = vs.oppState.stage }) {
+  function finishVsMatch({ winnerId, reason, standings = [] }) {
     if (!vs.matchActive && mode === 'vsResult') return;
     vs.matchActive = false;
     mode = 'vsResult';
     vs.myRematch = false;
-    vs.oppRematch = false;
+    vs.rematchPlayers.clear();
     btnVsOpen.hidden = true;
 
+    const didWin = winnerId === vs.playerId;
     if (didWin) sfx.victory();
     else sfx.gameOver();
 
-    const myName = getMyName();
+    const resultRows = standings
+      .slice()
+      .sort((a, b) => b.stage - a.stage || b.score - a.score)
+      .map((player, index) => `
+        <div class="stat-box"><span>${index + 1}위 · ${player.name}</span><strong>${player.stage}판 · ${player.score.toLocaleString('ko-KR')}점</strong></div>
+      `)
+      .join('');
     showOverlay({
       kicker: `${getRuleLabel(vs.rule)} · ${totalStages}판 대전 결과`,
-      title: didWin ? '🏆 승리했습니다!' : '아쉽지만 패배!',
+      title: didWin ? '🏆 우승했습니다!' : '아쉽지만 패배!',
       desc: reason,
       primaryLabel: '다시 대결하기',
       secondaryLabel: '메뉴로',
-      statsHtml: `
-        <div class="stat-box"><span>${myName} (나)</span><strong>${stage}판 · ${score.toLocaleString('ko-KR')}점</strong></div>
-        <div class="stat-box"><span>${vs.oppName}</span><strong>${oppStage}판 · ${oppScore.toLocaleString('ko-KR')}점</strong></div>
-      `,
+      statsHtml: resultRows,
       showLegend: false,
       showVsBtn: false,
     });
     updateHUD();
+  }
+
+  function getMatchStandings() {
+    return getRoster().map((player) => ({
+      id: player.id,
+      name: player.name,
+      stage: player.state.stage,
+      score: player.state.score,
+    }));
+  }
+
+  function resolveMatchResult(winnerId, reason) {
+    if (!net || !net.isHost() || !vs.matchActive) return;
+    const standings = getMatchStandings();
+    const payload = { winnerId, reason, standings };
+    net.send('matchResult', payload);
+    finishVsMatch(payload);
+  }
+
+  function handlePlayerOutcome(playerId, outcome, payload = {}) {
+    if (!net || !net.isHost() || !vs.matchActive) return;
+    const player = vs.players.get(playerId);
+    if (!player) return;
+    player.state.stage = payload.stage ?? player.state.stage;
+    player.state.score = payload.score ?? player.state.score;
+
+    if (outcome === 'cleared') {
+      player.state.cleared = true;
+      resolveMatchResult(playerId, `${player.name}님이 먼저 모든 스테이지를 클리어했습니다!`);
+      return;
+    }
+
+    player.state.dead = true;
+    player.state.lives = 0;
+    const stillPlaying = getRoster().filter((entry) =>
+      entry.state.connected && !entry.state.dead && !entry.state.cleared
+    );
+    if (stillPlaying.length > 1) return;
+    if (stillPlaying.length === 1) {
+      resolveMatchResult(stillPlaying[0].id, `${stillPlaying[0].name}님이 최후의 생존자가 되었습니다!`);
+      return;
+    }
+
+    const winner = getRoster().filter((entry) => entry.state.connected).sort((a, b) =>
+      b.state.stage - a.state.stage || b.state.score - a.state.score
+    )[0];
+    if (winner) resolveMatchResult(winner.id, '모든 참가자의 생명이 소진되어 진행도와 점수로 순위를 결정했습니다.');
+  }
+
+  function reportPlayerOutcome(outcome) {
+    const payload = { stage, score };
+    const ownPlayer = vs.players.get(vs.playerId);
+    if (ownPlayer) {
+      ownPlayer.state.stage = stage;
+      ownPlayer.state.score = score;
+      ownPlayer.state.dead = outcome === 'dead';
+      ownPlayer.state.cleared = outcome === 'cleared';
+      if (outcome === 'dead') ownPlayer.state.lives = 0;
+    }
+    if (net.isHost()) handlePlayerOutcome(vs.playerId, outcome, payload);
+    else net.send('matchEnd', { outcome, ...payload });
+    if (outcome === 'dead' && mode === 'playing') {
+      mode = 'vsEliminated';
+      showAttackAlert('탈락했습니다. 다른 참가자의 경기를 관전합니다.', false, 3000);
+    }
   }
 
   function checkStageClear() {
@@ -1196,16 +1366,7 @@
 
     if (sessionType === 'vs') {
       if (stage >= totalStages) {
-        net.send('matchEnd', {
-          winnerIsSender: true,
-          reason: `${getMyName()}님이 ${totalStages}판을 먼저 클리어했습니다!`,
-          senderScore: score,
-          senderStage: stage,
-        });
-        finishVsMatch({
-          didWin: true,
-          reason: `${totalStages}판을 상대보다 먼저 모두 클리어했습니다!`,
-        });
+        reportPlayerOutcome('cleared');
       } else {
         sfx.stageClear();
         if (vs.rule === 'battle') {
@@ -1263,13 +1424,20 @@
         b.hasItem ? 1 : 0,
       ]);
     }
-    net.send('bricks', { bricks: compact, left: getBreakableLeft() });
+    const payload = { playerId: vs.playerId, bricks: compact, left: getBreakableLeft() };
+    const player = vs.players.get(vs.playerId);
+    if (player) {
+      player.state.bricks = compact;
+      player.state.bricksLeft = payload.left;
+    }
+    net.send('bricks', payload);
     vs.bricksDirty = false;
   }
 
   function sendStateSnapshot() {
     if (sessionType !== 'vs' || !net || !net.isConnected()) return;
-    net.send('state', {
+    const payload = {
+      playerId: vs.playerId,
       stage,
       score,
       lives,
@@ -1282,7 +1450,45 @@
       shrink: effects.shrink > 0,
       speedUp: effects.speedUp > 0,
       wide: effects.wide > 0,
+    };
+    const player = vs.players.get(vs.playerId);
+    if (player) Object.assign(player.state, payload, { connected: true });
+    net.send('state', payload);
+  }
+
+  function sendRoomInfoTo(peerId) {
+    net.sendTo(peerId, 'roomInfo', {
+      playerId: peerId,
+      hostName: vs.hostName,
+      rule: vs.rule,
+      stages: vs.stages,
+      players: getRoster().map(({ id, name }) => ({ id, name })),
     });
+  }
+
+  function broadcastRoomInfo() {
+    for (const peerId of net.getPeerIds()) sendRoomInfoTo(peerId);
+    refreshLobbyRoomView();
+  }
+
+  function updatePlayerFromMessage(playerId, payload, type) {
+    let player = vs.players.get(playerId);
+    if (!player) {
+      player = { id: playerId, name: '참가자', state: createPlayerState() };
+      vs.players.set(playerId, player);
+    }
+    player.state.connected = true;
+    if (type === 'state') {
+      Object.assign(player.state, payload);
+    } else {
+      player.state.bricks = payload.bricks || [];
+      player.state.bricksLeft = payload.left ?? player.state.bricksLeft;
+    }
+  }
+
+  function everyoneWantsRematch() {
+    return getRoster().filter((player) => player.state.connected)
+      .every((player) => vs.rematchPlayers.has(player.id));
   }
 
   function startPingLoop() {
@@ -1304,112 +1510,132 @@
 
   if (net) {
     net.on('open', () => {
-      vs.connected = true;
       const myName = getMyName();
       if (net.isHost()) {
+        vs.connected = net.getPeerCount() > 0;
         vs.hostName = myName;
+        const host = vs.players.get('host');
+        if (host) host.name = myName;
       } else {
-        vs.guestName = myName;
+        vs.connected = true;
+        net.send('hello', { name: myName });
       }
-      net.send('hello', { name: myName });
-      setLobbyStatus('상대방과 연결되었습니다!', 'ok');
+      setLobbyStatus('참가자와 연결되었습니다!', 'ok');
       refreshLobbyRoomView();
       updateHUD();
     });
 
-    net.on('message', ({ type, payload }) => {
+    net.on('message', ({ type, payload, from }) => {
       if (type === 'hello') {
         if (net.isHost()) {
-          vs.guestName = payload.name || '상대방';
-          vs.oppName = vs.guestName;
-          // Send host name and current room rules to guest
-          net.send('roomInfo', {
-            hostName: vs.hostName,
-            rule: vs.rule,
-            stages: vs.stages,
+          if (vs.matchActive || vs.players.size >= net.maxPlayers) {
+            net.sendTo(from, 'roomFull', { maxPlayers: net.maxPlayers });
+            return;
+          }
+          vs.players.set(from, {
+            id: from,
+            name: payload.name || '참가자',
+            state: createPlayerState(),
           });
-        } else {
-          vs.hostName = payload.name || '방장';
-          vs.oppName = vs.hostName;
+          broadcastRoomInfo();
         }
-        refreshLobbyRoomView();
       } else if (type === 'roomInfo') {
+        vs.playerId = payload.playerId;
+        vs.players = new Map((payload.players || []).map((player) => [
+          player.id,
+          { id: player.id, name: player.name, state: createPlayerState() },
+        ]));
+        if (!vs.players.has(vs.playerId)) {
+          vs.players.set(vs.playerId, { id: vs.playerId, name: getMyName(), state: createPlayerState() });
+        }
         vs.hostName = payload.hostName || '방장';
-        vs.oppName = vs.hostName;
         vs.rule = payload.rule || 'race';
         vs.stages = payload.stages || 3;
         refreshLobbyRoomView();
       } else if (type === 'roomFull') {
-        setLobbyStatus('이미 2명이 접속 중인 방입니다.', 'error');
+        setLobbyStatus(`방이 가득 찼습니다. 최대 ${payload.maxPlayers || 4}명까지 참가할 수 있습니다.`, 'error');
         net.disconnect({ silent: true });
       } else if (type === 'matchStart') {
         startVsMatch(payload);
       } else if (type === 'state') {
-        vs.oppState.stage = payload.stage ?? 1;
-        vs.oppState.score = payload.score ?? 0;
-        vs.oppState.lives = payload.lives ?? 0;
-        vs.oppState.bricksLeft = payload.bricksLeft ?? 0;
-        vs.oppState.paddleX = payload.paddleX ?? WORLD_W / 2 - BASE_PADDLE_W / 2;
-        vs.oppState.paddleW = payload.paddleW ?? BASE_PADDLE_W;
-        vs.oppState.balls = payload.balls || [];
-        vs.oppState.dead = Boolean(payload.dead);
-        vs.oppState.cleared = Boolean(payload.cleared);
-        vs.oppState.shrink = Boolean(payload.shrink);
-        vs.oppState.speedUp = Boolean(payload.speedUp);
-        vs.oppState.wide = Boolean(payload.wide);
+        const playerId = net.isHost() ? from : payload.playerId || 'host';
+        updatePlayerFromMessage(playerId, payload, 'state');
+        if (net.isHost()) net.broadcast('state', { ...payload, playerId }, from);
         updateHUD();
       } else if (type === 'bricks') {
-        vs.oppState.bricks = payload.bricks || [];
-        vs.oppState.bricksLeft = payload.left ?? 0;
+        const playerId = net.isHost() ? from : payload.playerId || 'host';
+        updatePlayerFromMessage(playerId, payload, 'bricks');
+        if (net.isHost()) net.broadcast('bricks', { ...payload, playerId }, from);
+        renderOpponentCards();
       } else if (type === 'attack') {
-        applyIncomingAttack(payload);
+        const playerId = net.isHost() ? from : payload.playerId || 'host';
+        if (playerId !== vs.playerId) applyIncomingAttack(payload);
+        if (net.isHost()) net.broadcast('attack', { ...payload, playerId }, from);
       } else if (type === 'matchEnd') {
-        const oppScore = payload.senderScore ?? vs.oppState.score;
-        const oppStage = payload.senderStage ?? vs.oppState.stage;
-        const didWin = !payload.winnerIsSender;
-        finishVsMatch({
-          didWin,
-          reason: didWin
-            ? `${vs.oppName}님의 생명이 모두 소진되었습니다!`
-            : payload.reason || `${vs.oppName}님이 먼저 승리했습니다!`,
-          oppScore,
-          oppStage,
-        });
+        if (net.isHost()) handlePlayerOutcome(from, payload.outcome, payload);
+      } else if (type === 'matchResult') {
+        finishVsMatch(payload);
+      } else if (type === 'playerLeft') {
+        const player = vs.players.get(payload.playerId);
+        if (player) {
+          player.state.connected = false;
+          player.state.dead = true;
+          player.state.lives = 0;
+          renderOpponentCards();
+        }
       } else if (type === 'rematch') {
-        vs.oppRematch = true;
-        if (vs.myRematch) {
-          if (net.isHost()) triggerHostMatchStart();
-        } else if (mode === 'vsResult') {
-          overlayDesc.innerHTML = `${vs.oppName}님이 재대결을 원합니다!<br>버튼을 누르면 바로 다음 판이 시작됩니다.`;
+        const playerId = net.isHost() ? from : payload.playerId;
+        if (playerId) vs.rematchPlayers.add(playerId);
+        if (net.isHost()) {
+          net.broadcast('rematch', { playerId }, from);
+          if (everyoneWantsRematch()) triggerHostMatchStart();
+        } else if (mode === 'vsResult' && !vs.myRematch) {
+          const requester = vs.players.get(playerId);
+          overlayDesc.textContent = `${requester ? requester.name : '참가자'}님이 재대결을 원합니다.`;
         }
       } else if (type === 'ping') {
-        net.send('pong', { t: payload.t });
+        if (net.isHost()) net.sendTo(from, 'pong', { t: payload.t });
+        else net.send('pong', { t: payload.t });
       } else if (type === 'pong') {
         vs.pingMs = Math.max(1, Date.now() - payload.t);
-        if (sessionType === 'vs') oppPingEl.textContent = `${vs.pingMs} ms`;
       }
     });
 
-    net.on('close', ({ reason }) => {
+    net.on('close', ({ reason, peerId }) => {
+      if (net.isHost() && peerId) {
+        const player = vs.players.get(peerId);
+        if (player) {
+          player.state.connected = false;
+          if (vs.matchActive) {
+            net.broadcast('playerLeft', { playerId: peerId });
+            handlePlayerOutcome(peerId, 'dead', player.state);
+          } else {
+            vs.players.delete(peerId);
+            broadcastRoomInfo();
+          }
+        }
+        vs.connected = net.getPeerCount() > 0;
+        updateHUD();
+        return;
+      }
       vs.connected = false;
       stopPingLoop();
       updateHUD();
-      if (reason !== 'opponent_left') return;
 
-      if (vs.matchActive) {
+      if (vs.matchActive && (reason === 'host_left' || reason === 'opponent_left')) {
         vs.matchActive = false;
         mode = 'vsResult';
         showOverlay({
           kicker: 'DISCONNECTED',
           title: '연결이 끊겼습니다',
-          desc: `${vs.oppName}님의 연결이 종료되었습니다.`,
+          desc: '방장과의 연결이 종료되었습니다.',
           primaryLabel: '로비로 돌아가기',
           secondaryLabel: '메뉴로',
           showStats: false,
           showVsBtn: false,
         });
       } else if (vs.lobbyOpen) {
-        setLobbyStatus('상대방이 방을 나갔습니다.', 'error');
+        setLobbyStatus('방장과의 연결이 종료되었습니다.', 'error');
         refreshLobbyRoomView();
       }
     });
@@ -1422,13 +1648,16 @@
   }
 
   function triggerHostMatchStart() {
-    if (!net || !net.isHost() || !net.isConnected()) return;
+    if (!net || !net.isHost()) return;
+    const players = getRoster().filter((player) => player.state.connected);
+    if (players.length < 2) return;
+    vs.players = new Map(players.map((player) => [player.id, player]));
     const payload = {
       matchSeed: makeRandomSeed(),
       rule: vs.rule,
       totalStages: vs.stages,
       hostName: getMyName(),
-      guestName: vs.guestName || '상대방',
+      players: players.map(({ id, name }) => ({ id, name })),
     };
     net.send('matchStart', payload);
     startVsMatch(payload);
@@ -1587,16 +1816,7 @@
       if (lives <= 0) {
         if (sessionType === 'vs') {
           sendStateSnapshot();
-          net.send('matchEnd', {
-            winnerIsSender: false,
-            reason: `${getMyName()}님의 생명이 모두 소진되었습니다.`,
-            senderScore: score,
-            senderStage: stage,
-          });
-          finishVsMatch({
-            didWin: false,
-            reason: '모든 생명을 잃었습니다. 다시 도전해 보세요!',
-          });
+          reportPlayerOutcome('dead');
           return;
         }
 
@@ -1894,65 +2114,47 @@
 
   function renderOpponent() {
     if (sessionType !== 'vs') return;
-    const s = 0.5; // 800x580 -> 400x290
-    oppCtx.fillStyle = '#0b1120';
-    oppCtx.fillRect(0, 0, 400, 290);
+    const s = 0.5;
+    for (const player of getRoster()) {
+      if (player.id === vs.playerId) continue;
+      const card = opponentCards.get(player.id);
+      if (!card) continue;
+      const opponentCtx = card.ctx;
+      opponentCtx.fillStyle = '#0b1120';
+      opponentCtx.fillRect(0, 0, 400, 290);
 
-    // Bricks
-    for (const b of vs.oppState.bricks) {
-      const [bx, by, hp, maxHp, isSteel, color, hasItem] = b;
-      const x = bx * s;
-      const y = by * s;
-      const w = BRICK_W * s;
-      const h = BRICK_H * s;
-      drawRoundedRect(oppCtx, x, y, w, h, 2.5);
-      if (isSteel) {
-        oppCtx.fillStyle = '#64748b';
-      } else if (maxHp === 3) {
-        oppCtx.fillStyle = hp >= 3 ? '#f59e0b' : hp === 2 ? '#fbbf24' : '#fde68a';
-      } else if (maxHp === 2) {
-        oppCtx.fillStyle = hp >= 2 ? '#cbd5e1' : '#64748b';
-      } else {
-        oppCtx.fillStyle = color || '#38bdf8';
+      for (const b of player.state.bricks) {
+        const [bx, by, hp, maxHp, isSteel, color, hasItem] = b;
+        const x = bx * s;
+        const y = by * s;
+        const w = BRICK_W * s;
+        const h = BRICK_H * s;
+        drawRoundedRect(opponentCtx, x, y, w, h, 2.5);
+        if (isSteel) opponentCtx.fillStyle = '#64748b';
+        else if (maxHp === 3) opponentCtx.fillStyle = hp >= 3 ? '#f59e0b' : hp === 2 ? '#fbbf24' : '#fde68a';
+        else if (maxHp === 2) opponentCtx.fillStyle = hp >= 2 ? '#cbd5e1' : '#64748b';
+        else opponentCtx.fillStyle = color || '#38bdf8';
+        opponentCtx.fill();
+
+        if (hasItem && !isSteel) {
+          opponentCtx.fillStyle = '#ffffff';
+          opponentCtx.beginPath();
+          opponentCtx.arc(x + w / 2, y + h / 2, 1.8, 0, Math.PI * 2);
+          opponentCtx.fill();
+        }
       }
-      oppCtx.fill();
 
-      if (hasItem && !isSteel) {
-        oppCtx.fillStyle = '#ffffff';
-        oppCtx.beginPath();
-        oppCtx.arc(x + w / 2, y + h / 2, 1.8, 0, Math.PI * 2);
-        oppCtx.fill();
+      const px = player.state.paddleX * s;
+      const pw = player.state.paddleW * s;
+      opponentCtx.fillStyle = player.state.shrink ? '#fb7185' : player.state.wide ? '#34d399' : '#38bdf8';
+      drawRoundedRect(opponentCtx, px, PADDLE_Y * s, pw, PADDLE_H * s, 3.5);
+      opponentCtx.fill();
+      opponentCtx.fillStyle = player.state.speedUp ? '#fda4af' : '#f8fafc';
+      for (const [bx, by] of player.state.balls) {
+        opponentCtx.beginPath();
+        opponentCtx.arc(bx * s, by * s, BALL_R * s, 0, Math.PI * 2);
+        opponentCtx.fill();
       }
-    }
-
-    // Paddle
-    const px = vs.oppState.paddleX * s;
-    const pw = vs.oppState.paddleW * s;
-    const py = PADDLE_Y * s;
-    const ph = PADDLE_H * s;
-    oppCtx.fillStyle = vs.oppState.shrink ? '#fb7185' : vs.oppState.wide ? '#34d399' : '#38bdf8';
-    drawRoundedRect(oppCtx, px, py, pw, ph, 3.5);
-    oppCtx.fill();
-
-    // Balls
-    oppCtx.fillStyle = vs.oppState.speedUp ? '#fda4af' : '#f8fafc';
-    for (const [bx, by] of vs.oppState.balls) {
-      oppCtx.beginPath();
-      oppCtx.arc(bx * s, by * s, BALL_R * s, 0, Math.PI * 2);
-      oppCtx.fill();
-    }
-
-    if (vs.oppState.dead) {
-      oppStatusBadge.textContent = '생명 소진';
-      oppStatusBadge.hidden = false;
-    } else if (vs.oppState.cleared) {
-      oppStatusBadge.textContent = '클리어!';
-      oppStatusBadge.hidden = false;
-    } else if (!vs.connected) {
-      oppStatusBadge.textContent = '연결 끊김';
-      oppStatusBadge.hidden = false;
-    } else {
-      oppStatusBadge.hidden = true;
     }
   }
 
@@ -2043,17 +2245,14 @@
         return;
       }
       vs.myRematch = true;
-      net.send('rematch', {});
-      if (vs.oppRematch) {
-        if (net.isHost()) triggerHostMatchStart();
-        else {
-          btnPrimary.disabled = true;
-          btnPrimary.textContent = '시작 대기 중...';
-        }
+      vs.rematchPlayers.add(vs.playerId);
+      net.send('rematch', { playerId: vs.playerId });
+      if (net.isHost() && everyoneWantsRematch()) {
+        triggerHostMatchStart();
       } else {
         btnPrimary.disabled = true;
-        btnPrimary.textContent = '상대 수락 대기 중...';
-        overlayDesc.innerHTML = '상대방에게 재대결을 요청했습니다!';
+        btnPrimary.textContent = '참가자 수락 대기 중...';
+        overlayDesc.textContent = '모든 참가자가 재대결을 수락하면 시작합니다.';
       }
       return;
     }
@@ -2100,6 +2299,7 @@
     if (!btn) return;
     vs.rule = btn.dataset.rule;
     ruleGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (net && net.isHost()) broadcastRoomInfo();
   });
 
   stagesGroup.addEventListener('click', (e) => {
@@ -2107,13 +2307,15 @@
     if (!btn) return;
     vs.stages = Number(btn.dataset.stages);
     stagesGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (net && net.isHost()) broadcastRoomInfo();
   });
 
   btnCreateRoom.addEventListener('click', async () => {
     if (!net) return;
     const myName = getMyName();
+    vs.playerId = 'host';
     vs.hostName = myName;
-    vs.guestName = '';
+    vs.players = new Map([['host', { id: 'host', name: myName, state: createPlayerState() }]]);
     btnCreateRoom.disabled = true;
     setLobbyStatus('방을 생성하는 중...');
 
@@ -2122,7 +2324,7 @@
       lobbyMain.hidden = true;
       lobbyRoom.hidden = false;
       refreshLobbyRoomView();
-      setLobbyStatus('상대방에게 코드나 초대 링크를 공유하세요!', 'ok');
+      setLobbyStatus('초대 링크를 공유하세요. 2명 이상 모이면 시작할 수 있습니다.', 'ok');
     } catch (err) {
       setLobbyStatus(err.message, 'error');
     } finally {
@@ -2138,7 +2340,7 @@
       return;
     }
     const myName = getMyName();
-    vs.guestName = myName;
+    vs.players.clear();
     btnJoinRoom.disabled = true;
     setLobbyStatus(`방(${code})에 연결하는 중...`);
 
@@ -2147,7 +2349,7 @@
       lobbyMain.hidden = true;
       lobbyRoom.hidden = false;
       refreshLobbyRoomView();
-      setLobbyStatus('연결 완료! 방장이 게임을 시작하면 바로 출발합니다.', 'ok');
+      setLobbyStatus('연결되었습니다. 방장이 대전을 시작할 때까지 기다려 주세요.', 'ok');
     } catch (err) {
       setLobbyStatus(err.message, 'error');
     } finally {
@@ -2183,6 +2385,10 @@
 
   btnStartMatch.addEventListener('click', () => {
     sfx.ensure();
+    if (!net || net.getPeerCount() < 1) {
+      setLobbyStatus('시작하려면 참가자가 한 명 이상 필요합니다.', 'error');
+      return;
+    }
     triggerHostMatchStart();
   });
 
@@ -2190,6 +2396,8 @@
     if (net) net.disconnect();
     stopPingLoop();
     vs.connected = false;
+    vs.players.clear();
+    vs.playerId = 'host';
     lobbyMain.hidden = false;
     lobbyRoom.hidden = true;
     setLobbyStatus('방을 나왔습니다.');
